@@ -110,7 +110,7 @@ ros2 bag play ./slope_ros2
 
 完成建图后，可通过可视化界面的 **File → Save Result** 菜单停止 SLAM 并保存全局地图与轨迹。
 
-地图构建、子地图管理、分块规则和导出文件说明见 [地图管理方法](doc/map_management.md)。
+地图管理的技术框架、前后端执行流程、ROS 2 运行与保存命令、分块规则和导出文件说明见 [地图管理方法与执行流程](doc/map_management.md)。
 
 # Related Publications
 

@@ -418,7 +418,7 @@ GaussCloudPtr KILO::initializeMap(const CloudPtr& cloud_lidar) {
     const Mat3D rot_cov = eskf_->getRotCov();
     const Mat3D pos_cov = eskf_->getPosCov();
     for (size_t i = 0; i < N; ++i) {
-        const Vec3D pt_lidar = cloud_lidar->points[i].getVector3fMap().cast<double>();
+        const Vec3D pt_lidar = cloud_lidar->points[i].getVector3fMap().cast<double>();//把PCL的点云坐标转换为Eigen的Vec3D
         const Vec3D pt_body = ext_rot_ * pt_lidar + ext_t_;   // 激光 → 机体
         const Vec3D pt_world = rot * pt_body + pos;           // 机体 → 世界
         Mat3D cov_lidar;
@@ -600,13 +600,13 @@ KILO::LidarUpdateDiagnostics KILO::predictUpdatePoint(const double current_time,
     // [2] 构建残差
     size_t points_size = idx_j - idx_i;
     std::vector<KNearestRes<1>> p2p_results;   // 每点 1 维（点到平面的有符号距离）
-    std::vector<KNearestRes<3>> ndt_results;   // 每点 3 维（NDT 白化后的位移残差）
+    std::vector<KNearestRes<3>> ndt_results;   // 每点 3 维（NDT 白化后的位移残差） 把点的位置偏差，按照各个方向上的不确定程度进行归一化，衡量这个偏差到底有多严重。
     p2p_results.reserve(points_size);
     if (ndt_enable_) ndt_results.reserve(points_size);
 
     for (size_t i = 0; i < points_size; ++i) {
         const size_t cur_idx = i + idx_i;
-        const Vec3D pt_lidar = cloud_lidar_pcl->points[cur_idx].getArray3fMap().cast<double>();
+        const Vec3D pt_lidar = cloud_lidar_pcl->points[cur_idx].getArray3fMap().cast<double>();// 激光系点
 
         // [2.1] 计算点在机体系 / 世界系下的均值与协方差
         GaussPoint& gs_body = cloud_body[cur_idx];
@@ -767,7 +767,7 @@ KILO::LidarUpdateDiagnostics KILO::predictUpdateCloud(const GaussCloud& cloud_bo
         const Mat3D pos_cov_cur = eskf_->getPosCov();
         const size_t N = cloud_body.size();
 
-        for (size_t j = 0; j < N; ++j) {
+        for (size_t j = 0; j < N; ++j) {//遍历点云
             const GaussPoint& gs_body = cloud_body[j];
             GaussPoint& gs_world = cloud_world[j];
             gs_world.pt = R_cur * gs_body.pt + pos_cur;
@@ -781,7 +781,7 @@ KILO::LidarUpdateDiagnostics KILO::predictUpdateCloud(const GaussCloud& cloud_bo
 
         const auto process_func = [&](size_t i) {
             KNearestInput knn_input(&cloud_body[i].pt, &cloud_body[i].cov, &cloud_world[i].pt, &cloud_world[i].cov,
-                                    &R_cur);
+                                    &R_cur);//构造输入结构体
             if (p2p_enable_) {
                 gaussian_voxel_map_->buildPoint2PlaneResidual(knn_input, p2p_results[i], kSecondStepLidarNoise);
             }
@@ -811,28 +811,31 @@ KILO::LidarUpdateDiagnostics KILO::predictUpdateCloud(const GaussCloud& cloud_bo
         }
         diagnostics.ieskf_iterations_used = iteration + 1;
         if (match_types && match_types->size() == N) {
-            std::fill(match_types->begin(), match_types->end(), LidarMatchType::Unused);
+            std::fill(match_types->begin(), match_types->end(), LidarMatchType::Unused);//记录每个点使用了哪一种匹配
             for (size_t i = 0; i < N; ++i) {
                 if (p2p_results[i].valid) {
-                    (*match_types)[i] = LidarMatchType::Point2Plane;
-                } else if (ndt_enable_ && ndt_results[i].valid) {
+                    (*match_types)[i] = LidarMatchType::Point2Plane;//点到平面匹配有效
+                } else if (ndt_enable_ && ndt_results[i].valid) {//点到平面未成功，但 NDT 匹配有效；
                     (*match_types)[i] = LidarMatchType::Ndt;
                 }
             }
         }
         bool eskf_update_enable = (p2p_valid_num + ndt_valid_num) > 0;
         if (eskf_update_enable) {
+            //-------------------------------------根据约束数量，分配观测矩阵------------------------
             ObsShared obs_shared;
             size_t h_total_rows = p2p_valid_num + 3 * ndt_valid_num;
             obs_shared.pt_h.resize(h_total_rows, 6);
             obs_shared.pt_R.resize(h_total_rows);
             obs_shared.pt_z.resize(h_total_rows);
-
+            //-------------------------------------根据约束数量，分配观测矩阵------------------------
             size_t row = 0;
             for (size_t k = 0; k < p2p_results.size(); ++k) {
                 if (!p2p_results[k].valid) continue;
-                obs_shared.pt_h.row(row) = p2p_results[k].J;
+                obs_shared.pt_h.row(row) = p2p_results[k].J;//把点到平面约束填进去，并进行鲁棒降权
                 obs_shared.pt_z(row) = p2p_results[k].r(0, 0);
+
+                //接下来计算鲁棒权重：
                 const double p2plane_mahalanobis2 = p2p_results[k].r.squaredNorm();
                 const double p2plane_weight = p2plane_kernel_.weight(p2plane_mahalanobis2);
                 const double variance_scale = robustVarianceScale(p2plane_weight);
@@ -854,13 +857,13 @@ KILO::LidarUpdateDiagnostics KILO::predictUpdateCloud(const GaussCloud& cloud_bo
             }
             for (size_t m = 0; m < ndt_results.size(); ++m) {
                 if (!ndt_results[m].valid) continue;
-                obs_shared.pt_h.block<3, 6>(row, 0) = ndt_results[m].J;
-                obs_shared.pt_z.segment<3>(row) = ndt_results[m].r;
-                const double ndt_weight = ndt_kernel_.weight(ndt_results[m].r.squaredNorm());
-                const double variance_scale = robustVarianceScale(ndt_weight);
-                const double effective_weight = 1.0 / variance_scale;
-                obs_shared.pt_R.segment<3>(row) = variance_scale * Eigen::Vector3d::Ones();
-                const double residual_norm = ndt_results[m].r.norm();
+                obs_shared.pt_h.block<3, 6>(row, 0) = ndt_results[m].J;//把 NDT 约束填进去，并进行鲁棒降权---------矩阵使用block
+                obs_shared.pt_z.segment<3>(row) = ndt_results[m].r;//当前需要消除的误差----------向量使用segment
+                const double ndt_weight = ndt_kernel_.weight(ndt_results[m].r.squaredNorm()); //squaredNorm() 计算：s = r₁² + r₂² + r₃²
+                const double variance_scale = robustVarianceScale(ndt_weight);//把权重转换成方差放大系数 variance_scale = 1 / max(w, 10⁻⁶)   权重越小，就把观测方差放得越大。10⁻⁶ 是下限，用来避免除零，并限制方差放大的程度。
+                const double effective_weight = 1.0 / variance_scale;//计算实际采用的权重
+                obs_shared.pt_R.segment<3>(row) = variance_scale * Eigen::Vector3d::Ones();//给这个 NDT 匹配的三行观测设置方差
+                const double residual_norm = ndt_results[m].r.norm();//residual_norm = √(r₁² + r₂² + r₃²)
                 if (collect_diagnostics) {
                     if (std::isfinite(residual_norm) && std::isfinite(effective_weight) &&
                         ndt_results[m].J.allFinite()) {
@@ -923,6 +926,8 @@ bool KILO::predictUpdateImu(const ros_compat::ImuMsgPtr& imu) {
     Vec3D imu_gyr(imu->angular_velocity.x, imu->angular_velocity.y, imu->angular_velocity.z);
     // 前 3 维：加速度残差；后 3 维：角速度残差（体系）
     obs_shared.ki_z.block<3, 1>(0, 0) = (gravity_ / acc_norm_) * imu_acc - eskf_->state().imu_a_ - eskf_->state().ba_;
+
+    //bw_	滤波器估计的陀螺仪零偏
     obs_shared.ki_z.block<3, 1>(3, 0) = imu_gyr - eskf_->state().imu_w_ - eskf_->state().bw_;
 
     // R 为对角阵（各轴方差相同）
@@ -1042,7 +1047,9 @@ ProcessResult KILO::process(common::MeasGroup& measure) {
     double begin_time = measure.lidar_scan_.lidar_begin_time_;
     double end_time = measure.lidar_scan_.lidar_end_time_;
 
-    FrameDiagnosticStats diagnostic;
+
+    //DEBUG-------------------------------输出这一帧的信息-  这里只是定义，还没有执行----------------------
+    FrameDiagnosticStats diagnostic;//诊断信息     帧序号、雷达开始时间、雷达结束时间、IMU输入数量、IMU剩余数量、原始点云数量、降采样点云数量
     diagnostic.frame_id = diagnostic_frame_id_++;
     diagnostic.lidar_begin_time = begin_time;
     diagnostic.lidar_end_time = end_time;
@@ -1064,7 +1071,9 @@ ProcessResult KILO::process(common::MeasGroup& measure) {
             frontend_diagnostic_csv_ = false;
         }
     };
+    // ==========================================================================
 
+    //检查异常
     if (cloud_raw->points.empty() || (common::usesImu(sensor_type_) && imus.empty()) ||
         (common::usesKinematics(sensor_type_) && kin_imus.empty())) {
         LOG(WARNING) << "Data packet is not ready";
@@ -1079,7 +1088,7 @@ ProcessResult KILO::process(common::MeasGroup& measure) {
     // ---- 首帧初始化 ----
     // 用 StateInitial 估计重力方向、陀螺零偏、初始旋转，然后把首帧点云直接放入地图当作先验
     if (init_flag_) {
-        state_initial_->ingest(measure);
+        state_initial_->ingest(measure);//计算均值
 
         eskf_->state().grav_ = state_initial_->gravityVec();     // 重力向量 (世界系)
         eskf_->state().bw_ = state_initial_->gyroBias();         // 陀螺零偏
@@ -1089,14 +1098,14 @@ ProcessResult KILO::process(common::MeasGroup& measure) {
         gauss_cloud_world = this->initializeMap(cloud_down_lidar);
         pcl_utils::GaussCloudToPclCloud(*gauss_cloud_world, cloud_down_world);
         pcl::transformPointCloud(*cloud_down_lidar, *cloud_down_body,
-                                 makeIsometry3d(ext_rot_, ext_t_).matrix().cast<float>());
+                                 makeIsometry3d(ext_rot_, ext_t_).matrix().cast<float>());//将激光系点云转换到机体系
 
-        auto gravity_vec = eskf_->state().grav_;
-        auto bw = eskf_->state().bw_;
+        auto gravity_vec = eskf_->state().grav_;//重力向量 (世界系)
+        auto bw = eskf_->state().bw_;//陀螺零偏
         LOG(INFO) << "Gravity is initialized to " << std::fixed << std::setprecision(3) << gravity_vec.transpose();
         LOG(INFO) << "IMU bw is initialized to " << bw.transpose();
 
-        acc_norm_ = state_initial_->accNorm();
+        acc_norm_ = state_initial_->accNorm();//静止段测出加速度模长 acc_norm_，然后用 gravity_/acc_norm_ 把它"归一化"到 m/s²
         last_state_predict_time_ = end_time;
         last_state_update_time_ = end_time;
         if (common::usesLidarOnly(sensor_type_)) { resetLoPredictInput(end_time); }
@@ -1139,7 +1148,7 @@ ProcessResult KILO::process(common::MeasGroup& measure) {
         while (idx_i < pts_size) {
             double cur_point_time = begin_time + pts[idx_i].curvature;   // 绝对时刻
             size_t idx_j = idx_i + 1;
-            while (idx_j < pts_size && pts[idx_i].curvature == pts[idx_j].curvature) { idx_j++; }
+            while (idx_j < pts_size && pts[idx_i].curvature == pts[idx_j].curvature) { idx_j++; }//找出所有相同curvature的点
 
             // [2a] 消费所有比 cur_point_time 更早的 IMU / KinImu 消息 —— 保证滤波器时间戳单调
             if (common::usesImu(sensor_type_)) {
@@ -1163,7 +1172,7 @@ ProcessResult KILO::process(common::MeasGroup& measure) {
             frame_had_lidar_update =
                 frame_had_lidar_update || ((bucket_diagnostics.p2p_count + bucket_diagnostics.ndt_count) > 0);
             first_diagnostics.merge(bucket_diagnostics);   // 汇总本帧的诊断
-            idx_i = idx_j;
+            idx_i = idx_j;//当前桶处理完毕，跳到下一个桶
         }
     });
     diagnostic.p2p_first = p2p_total;
