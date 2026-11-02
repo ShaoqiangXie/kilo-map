@@ -2,6 +2,7 @@
 
 #include <glog/logging.h>
 #include <boost/filesystem.hpp>
+#include <stdexcept>
 
 #include "common/file_io.hpp"
 #include "common/timer_utils.hpp"
@@ -29,6 +30,13 @@ Backend::Backend(const std::string& yaml_file) {
     config_.kf_max_dist_submap = yaml_helper.get<double>("kf_max_dist_submap", 5.0);
     // idle 超时下限 0.1 s，避免过短导致子地图频繁被切断
     config_.submap_idle_finish_timeout = std::max(yaml_helper.get<double>("submap_idle_finish_timeout", 1.0), 0.1);
+    barometer_enabled_ = yaml_helper.get<bool>("barometer_enable", false);
+    if (barometer_enabled_) {
+        const auto position = yaml_helper.get<std::vector<double>>("barometer_position_imu", {0.0, 0.0, 0.0});
+        if (position.size() != 3) throw std::invalid_argument("barometer_position_imu must contain 3 values [m]");
+        barometer_position_imu_ = Eigen::Vector3d(position[0], position[1], position[2]);
+        if (!barometer_position_imu_.allFinite()) throw std::invalid_argument("barometer_position_imu must be finite");
+    }
 
     // [步骤 3] 准备本次运行的结果保存目录：确保存在 → 清空 → 让 Submap 和 Recorder 都知道
     std::string temp_result_save_folder =
@@ -65,13 +73,13 @@ Backend::~Backend() {
 //   将 (点云, 位姿, 时间戳, 匹配类型) 打包进 frame_queue_，并唤醒 workerLoop
 // ---------------------------------------------------------------
 void Backend::addFrame(const CloudPtr& frame, const Eigen::Isometry3d& pose, double timestamp,
-                       LidarMatchTypesPtr match_types) {
+                       LidarMatchTypesPtr match_types, std::optional<HeightSample> height) {
     // [步骤 1] 输入合法性检查：空点云直接丢弃，避免污染子地图
     if (!frame || frame->empty()) return;
 
     // [步骤 2] 上锁入队 + 唤醒消费者线程（cv_.wait_for 会被打断，随后取出 local_queue 处理）
     std::lock_guard<std::mutex> lock(mutex_queue_);
-    frame_queue_.push_back({frame, pose, timestamp, match_types});
+    frame_queue_.push_back({frame, pose, timestamp, match_types, height});
     cv_.notify_one();
 }
 
@@ -157,9 +165,16 @@ void Backend::workerLoop() {
             SLAMResultRecorder::recordFrontendFrame(frame.timestamp, current_submap_->getId(), current_pose,
                                                     is_keyframe);
 
-            if (!is_keyframe) continue;// // 非关键帧只做记录和显示，不加入子地图。
-
-            current_submap_->addFrame(current_cloud, current_pose);//// 将关键帧点云及其位姿加入当前子地图。
+            if (is_keyframe) current_submap_->addFrame(current_cloud, current_pose);
+            // One representative observation per rigid submap avoids counting
+            // correlated 10 Hz heights as independent map constraints. A later
+            // frame can supply it when the first frame had no sensor data.
+            if (barometer_enabled_ && frame.height && !current_submap_height_ && current_submap_->getNumFrames() > 0) {
+                const Eigen::Isometry3d frame_in_submap = current_submap_->getOrigin().inverse() * current_pose;
+                current_submap_height_ = SubmapHeight{*frame.height, frame.timestamp,
+                                                     frame_in_submap * barometer_position_imu_};
+            }
+            if (!is_keyframe) continue;
             // 如果当前子地图满足结束条件，则完成并提交当前子地图。
             if (this->isSubmapFinished(current_submap_)) { this->finalizeCurrentSubmap(); }
         }
@@ -238,6 +253,7 @@ void Backend::finalizeCurrentSubmap() {
     if (current_submap_->getNumFrames() == 0) {
         LOG(WARNING) << "Skip empty submap " << current_submap_->getId() << " during finalize";
         current_submap_.reset();
+        current_submap_height_.reset();
         return;
     }
 
@@ -266,6 +282,11 @@ void Backend::finalizeCurrentSubmap() {
     // [步骤 5] 因子图：以子地图 ID 为节点 ID，初始位姿为 origin_opti
     //         同时会自动添加与前一个节点、前前节点的里程计边（见 addOdometryEdgesForNewestNode）
     factor_graph_->addNode(current_submap_->getId(), current_submap_->getOriginOpti());
+    if (current_submap_height_) {
+        const auto& height = *current_submap_height_;
+        factor_graph_->addBarometerHeight(current_submap_->getId(), height.sensor_in_submap,
+                                          height.sample, height.frame_timestamp);
+    }
 
     // [步骤 6a] 求解器：使用 SPARSE_NORMAL_CHOLESKY（详见 factor_graph.cc::optimize）
     Timer::measure("FactorGraph Optimize: ", [&]() { factor_graph_->optimize(); });
@@ -294,6 +315,7 @@ void Backend::finalizeCurrentSubmap() {
     // [步骤 7] 释放当前子地图占用的内存点云；回环 verify 时会再从磁盘 loadPCD
     current_submap_->releaseCloud();  // release cloud to save memory
     current_submap_.reset();
+    current_submap_height_.reset();
 }
 
 // ---------------------------------------------------------------

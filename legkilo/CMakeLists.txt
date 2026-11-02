@@ -239,5 +239,6 @@ if(LEGKILO_RESOLVED_ROS_VERSION STREQUAL "2")
 endif()
 
 if(LEGKILO_BUILD_TESTS)
+  enable_testing()
   add_subdirectory(test)
 endif()

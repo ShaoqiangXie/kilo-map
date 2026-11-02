@@ -30,6 +30,7 @@
 #include <vector>
 
 #include "common/pcl_types.h"
+#include "common/barometer.hpp"
 #include "core/slam/backend/loop_closure/loop_closure.h"
 #include "core/slam/backend/submap.h"
 
@@ -66,6 +67,7 @@ class Backend {
         Eigen::Isometry3d pose = Eigen::Isometry3d::Identity();      // 前端估计的世界系位姿
         double timestamp = 0.0;                                      // 帧时间戳（秒）
         LidarMatchTypesPtr match_types = nullptr;                    // 前端 ICP 匹配类型（可选，供可视化用）
+        std::optional<HeightSample> height;
     };
 
     // 后端行为参数（由 yaml 读入，见 backend.cc 构造函数）
@@ -102,7 +104,7 @@ class Backend {
      * 【注意】此函数是前端与后端的唯一入口，线程安全，通过 cv_ 唤醒后端线程。
      */
     void addFrame(const CloudPtr& frame, const Eigen::Isometry3d& pose, double timestamp,
-                  LidarMatchTypesPtr match_types = nullptr);
+                  LidarMatchTypesPtr match_types = nullptr, std::optional<HeightSample> height = std::nullopt);
 
     /**
      * @brief 启动后端工作线程与回环线程。
@@ -199,6 +201,15 @@ class Backend {
     // ===== 关键帧筛选运行时变量 =====
     bool is_first_frame_ = true;             // 首帧标志，用于无条件把第一帧当作关键帧
     Eigen::Isometry3d last_kf_pose_;         // 上一个关键帧位姿，用于计算相对位移/旋转
+
+    struct SubmapHeight {
+        HeightSample sample;
+        double frame_timestamp;
+        Eigen::Vector3d sensor_in_submap;
+    };
+    bool barometer_enabled_ = false;
+    Eigen::Vector3d barometer_position_imu_ = Eigen::Vector3d::Zero();
+    std::optional<SubmapHeight> current_submap_height_;
 };
 
 }  // namespace legkilo

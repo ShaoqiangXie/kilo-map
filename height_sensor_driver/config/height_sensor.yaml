@@ -1,0 +1,38 @@
+height_sensor:
+  ros__parameters:
+    # 当前模块波特率。推荐使用 /dev/serial/by-id/... 避免 USB 端口编号变化。
+    port: "/dev/serial/by-id/usb-Silicon_Labs_CP2102_USB_to_UART_Bridge_Controller_0001-if00-port0"
+    baudrate: 115200
+    # 0：不修改模块波特率；9600 / 115200：发指令后同步切换主机串口。
+    target_baudrate: 0
+    # 8 数据位 / 无校验 / 1 停止位，按照协议固定为 8N1。
+
+    configure_on_connect: true
+    # 文档只给出固定 10 Hz 指令，其他值会被拒绝。
+    output_rate_hz: 10
+    # ROS 发布周期独立控制：每 100 ms 发布最新有效测量，不重复旧值。
+    publish_rate_hz: 10.0
+    # 每条 HEX 指令前发送 https://www.wit-motion.cn/ + CRLF。
+    # 两步间隔必须 < 2 秒；默认 100 ms，调度使用单调时钟。
+    command_delay_sec: 0.1
+    # 每次启动仅一次硬件高度置零；重连不会反复置零。
+    zero_on_start: false
+
+    frame_id: "height_sensor_link"
+    height_topic: "/height_sensor/height"
+    height_stamped_topic: "/height_sensor/height_stamped"  # PointStamped.point.z [m]
+    pressure_topic: "/height_sensor/pressure"
+    publish_raw: false
+    raw_topic: "/height_sensor/raw"
+
+    # 截图 Pressure = 101153 按 Pa 解释；若设备输出 hPa，请改为 hPa。
+    # ROS FluidPressure 始终发布 Pa，Height 始终按米解释。
+    pressure_unit: "Pa"
+    pressure_variance: 0.0  # Pa²；0 表示未知，不将测量精度当作方差
+    height_offset_m: 0.0   # 软件偏移：发布高度 = 模块高度 + 此值
+    min_pressure_pa: 30000.0
+    max_pressure_pa: 110000.0
+
+    poll_interval_sec: 0.01
+    reconnect_interval_sec: 2.0
+    data_timeout_sec: 2.0

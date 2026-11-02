@@ -2,10 +2,12 @@
 
 #include <algorithm>
 #include <cmath>
+#include <stdexcept>
 
 #include <glog/logging.h>
 
 #include "common/yaml_helper.hpp"
+#include "core/slam/backend/factor_graph/barometer_factor.h"
 
 
 //ceres输出相关
@@ -56,10 +58,28 @@ FactorGraph::FactorGraph(const std::string &yaml_file) : problem_(std::make_uniq
     loopclosure_trans_sigma_multiplier_ = yaml.get<double>("loopclosure_trans_sigma_multiplier", 10.0);
     loopclosure_rot_sigma_multiplier_ = yaml.get<double>("loopclosure_rot_sigma_multiplier", 4.0);
     loopclosure_loss_scale_ = yaml.get<double>("loopclosure_loss_scale", 3.0);
+    barometer_enabled_ = yaml.get<bool>("barometer_enable", false);
+    if (barometer_enabled_) {
+        barometer_height_sigma_ = yaml.get<double>("barometer_height_sigma", 0.5);
+        barometer_bias_random_walk_ = yaml.get<double>("barometer_bias_random_walk", 0.02);
+        barometer_loss_scale_ = yaml.get<double>("barometer_loss_scale", 2.0);
+        barometer_max_residual_ = yaml.get<double>("barometer_max_residual", 10.0);
+        barometer_max_age_ = yaml.get<double>("barometer_max_age", 0.2);
+        barometer_max_vertical_speed_ = yaml.get<double>("barometer_max_vertical_speed", 2.0);
+        for (double value : {barometer_height_sigma_, barometer_bias_random_walk_, barometer_loss_scale_,
+                             barometer_max_residual_, barometer_max_age_, barometer_max_vertical_speed_}) {
+            if (!std::isfinite(value) || value <= 0.0)
+                throw std::invalid_argument("Barometer noise, limits and loss scale must be finite and positive");
+        }
+        barometer_output_path_ = std::string(ROOT_DIR) + "result/" + result_folder + "/barometer_factors.csv";
+    }
     LOG(INFO) << "FactorGraph is constructed";
 }
 
-FactorGraph::~FactorGraph() { LOG(INFO) << "FactorGraph is destructed"; }
+FactorGraph::~FactorGraph() {
+    problem_.reset();  // release Ceres before its parameter storage (including barometer biases)
+    LOG(INFO) << "FactorGraph is destructed";
+}
 
 // ---------------------------------------------------------------
 // addNode：新增一个 Submap 节点，并挂里程计边
@@ -114,6 +134,52 @@ void FactorGraph::addLoopClosureEdge(NodeType i, NodeType j, const Eigen::Isomet
 bool FactorGraph::getPose(NodeType node_id, Eigen::Isometry3d &pose) const {
     if (poses_.find(node_id) == poses_.end()) return false;
     pose = poses_.at(node_id).toIsometry();
+    return true;
+}
+
+bool FactorGraph::addBarometerHeight(NodeType id, const Eigen::Vector3d& sensor_in_submap,
+                                      const HeightSample& sample, double frame_timestamp) {
+    if (!barometer_enabled_ || !poses_.count(id) || barometer_observations_.count(id) ||
+        !sensor_in_submap.allFinite() || !std::isfinite(sample.height) ||
+        !std::isfinite(sample.timestamp) || sample.timestamp < 0.0 || !std::isfinite(frame_timestamp) ||
+        frame_timestamp < sample.timestamp || frame_timestamp - sample.timestamp > barometer_max_age_) return false;
+
+    double bias = 0.0;
+    double elapsed = 0.0;
+    if (last_barometer_node_) {
+        const auto& previous = barometer_observations_.at(*last_barometer_node_);
+        elapsed = sample.timestamp - previous.sample.timestamp;
+        if (elapsed <= 0.0) return false;  // Never count the same physical sample twice.
+        bias = barometer_biases_.at(*last_barometer_node_);
+    } else {
+        // Align the arbitrary module datum to the gravity-aligned mapping frame.
+        barometer_datum_ = sample.height - (initial_poses_.at(id) * sensor_in_submap).z();
+    }
+    const double aligned_height = sample.height - barometer_datum_;
+    const double predicted = (poses_.at(id).toIsometry() * sensor_in_submap).z() + bias;
+    if (std::abs(predicted - aligned_height) > barometer_max_residual_) {
+        LOG(WARNING) << "Reject barometer height for submap " << id << ": innovation="
+                     << predicted - aligned_height << " m";
+        return false;
+    }
+    const double age = frame_timestamp - sample.timestamp;
+    const double sigma = std::hypot(barometer_height_sigma_, barometer_max_vertical_speed_ * age);
+    auto& current_bias = barometer_biases_.emplace(id, bias).first->second;
+    problem_->AddParameterBlock(&current_bias, 1);
+    if (!last_barometer_node_) {
+        problem_->SetParameterBlockConstant(&current_bias);  // datum fixes the first bias to zero
+    } else {
+        auto* walk = new ceres::AutoDiffCostFunction<graph::BarometerBiasFactor, 1, 1, 1>(
+            new graph::BarometerBiasFactor{barometer_bias_random_walk_ * std::sqrt(elapsed)});
+        problem_->AddResidualBlock(walk, nullptr, &barometer_biases_.at(*last_barometer_node_), &current_bias);
+    }
+    auto* height = new ceres::AutoDiffCostFunction<graph::BarometerHeightFactor, 1, 3, 4, 1>(
+        new graph::BarometerHeightFactor{sensor_in_submap, aligned_height, sigma});
+    auto& pose = poses_.at(id);
+    problem_->AddResidualBlock(height, new ceres::HuberLoss(barometer_loss_scale_), pose.t, pose.q, &current_bias);
+    barometer_observations_.emplace(id, BarometerObservation{sensor_in_submap, sample, aligned_height, sigma});
+    last_barometer_node_ = id;
+    LOG(INFO) << "Added barometer factor: submap=" << id << " height=" << aligned_height << " sigma=" << sigma;
     return true;
 }
 
@@ -194,6 +260,21 @@ void FactorGraph::optimize() {
 //     &summary         // 告诉 Ceres 把优化结果写到哪里
 // );
     ceres::Solve(options, problem_.get(), &summary);
+    if (barometer_enabled_) {
+        // g2o SE3 edges cannot encode these scalar/bias factors. Keep a sidecar
+        // snapshot with optimized biases and residuals for inspection.
+        std::ofstream out(barometer_output_path_);
+        out << std::setprecision(16)
+            << "node_id,sample_time,raw_height,aligned_height,sensor_height,bias,residual,sigma\n";
+        for (const auto& [id, obs] : barometer_observations_) {
+            const double sensor_height = (poses_.at(id).toIsometry() * obs.sensor_in_submap).z();
+            const double bias = barometer_biases_.at(id);
+            out << id << ',' << obs.sample.timestamp << ',' << obs.sample.height << ',' << obs.aligned_height
+                << ',' << sensor_height << ',' << bias << ',' << sensor_height + bias - obs.aligned_height
+                << ',' << obs.sigma << '\n';
+        }
+        if (!out) LOG(WARNING) << "Failed to write " << barometer_output_path_;
+    }
     LOG(INFO) << "FactorGraph optimization done. Iterations: " << summary.iterations.size()
               << ", final cost: " << summary.final_cost;
 

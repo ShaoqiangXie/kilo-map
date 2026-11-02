@@ -65,6 +65,19 @@ bool RosInterface::initParamAndReset(const std::string& config_file) {
     }
     LOG(INFO) << "IMU timestamp correction: corrected_imu_time = raw_imu_time + " << imu_time_offset_ << " s";
 
+    barometer_enabled_ = yaml_helper.get<bool>("barometer_enable", false);
+    if (barometer_enabled_) {
+        if (options::useLidarOnly() || yaml_helper.get<int>("init_type", 1) != 2)
+            throw std::invalid_argument("Barometer fusion requires LIO/KILO and gravity alignment (init_type: 2)");
+        barometer_topic_ = yaml_helper.get<std::string>("barometer_topic", "/height_sensor/height_stamped");
+        barometer_frame_ = yaml_helper.get<std::string>("barometer_frame_id", "height_sensor_link");
+        barometer_time_offset_ = yaml_helper.get<double>("barometer_time_offset", 0.0);
+        barometer_max_age_ = yaml_helper.get<double>("barometer_max_age", 0.2);
+        if (barometer_topic_.empty() || barometer_frame_.empty() || !std::isfinite(barometer_time_offset_) ||
+            !std::isfinite(barometer_max_age_) || barometer_max_age_ <= 0.0)
+            throw std::invalid_argument("Barometer topic/frame must be nonempty; offset finite; max_age positive");
+    }
+
     kilo_ = std::make_unique<KILO>(config_file);
 
     backend_ = std::make_unique<Backend>(config_file);
@@ -118,6 +131,11 @@ void RosInterface::subscribeLidar() {
     lidar_node_ = createSubscriptionNode(node_, std::string(node_->get_name()) + "_lidar_sub");
     lidar_executor_ = std::make_shared<rclcpp::executors::SingleThreadedExecutor>();
     const auto lidar_qos = createReliableSubscriptionQos(100);
+    if (barometer_enabled_) {
+        sub_barometer_ = lidar_node_->create_subscription<geometry_msgs::msg::PointStamped>(
+            barometer_topic_, rclcpp::SensorDataQoS(),
+            std::bind(&RosInterface::barometerCallback, this, _1));
+    }
     if (lidar_processing_->getLidarType() == common::LidarType::LIVOX) {
         if (livox_driver_version_ == 1) {
             sub_livox_v1_lidar_raw_ = lidar_node_->create_subscription<ros_compat::LivoxCustomMsgV1>(
@@ -199,6 +217,7 @@ void RosInterface::stopSlam() {
     sub_livox_lidar_raw_.reset();
     sub_imu_raw_.reset();
     sub_kinematic_raw_.reset();
+    sub_barometer_.reset();
 
     if (lidar_executor_) { lidar_executor_->cancel(); }
     if (imu_executor_) { imu_executor_->cancel(); }
@@ -249,6 +268,19 @@ void RosInterface::lidarCallBack(ros_compat::PointCloud2MsgConstPtr msg) {
 
     lidar_cache_.push_back(std::move(lidar_scan));
     last_scan_time = scan_time;
+}
+
+void RosInterface::barometerCallback(geometry_msgs::msg::PointStamped::ConstSharedPtr msg) {
+    if (msg->header.frame_id != barometer_frame_) {
+        LOG_EVERY_N(WARNING, 50) << "Ignoring barometer frame " << msg->header.frame_id
+                                 << "; expected " << barometer_frame_;
+        return;
+    }
+    const HeightSample sample{ros_compat::toSec(msg->header.stamp) + barometer_time_offset_, msg->point.z};
+    std::lock_guard<std::mutex> lock(mutex_);
+    if (!height_buffer_.push(sample)) {
+        LOG_EVERY_N(WARNING, 50) << "Ignoring invalid, duplicate or out-of-order barometer sample";
+    }
 }
 
 void RosInterface::livoxLidarCallBack(ros_compat::LivoxCustomMsgConstPtr msg) {
@@ -496,6 +528,14 @@ void RosInterface::run() {
     if (!process_result.valid) return;//    // 当前帧处理无效时，不执行后端更新和 ROS 数据发布。
 
     const double end_time = measure_.lidar_scan_.lidar_end_time_;//    // 获取当前激光雷达扫描的结束时间，作为当前帧的时间戳。
+    std::optional<HeightSample> height;
+    if (barometer_enabled_) {
+        std::lock_guard<std::mutex> lock(mutex_);
+        height = height_buffer_.latestBefore(end_time, barometer_max_age_);
+        if (!height) {
+            LOG_EVERY_N(WARNING, 100) << "No synchronized barometer height; continuing with LIO/KILO";
+        }
+    }
 
     // 将当前帧加入后端：
     // 1. cloud_body：机体坐标系下的点云
@@ -503,7 +543,7 @@ void RosInterface::run() {
     // 3. 当前帧时间戳
     // 4. 前端匹配类型或匹配结果
     backend_->addFrame(process_result.cloud_body, makeIsometry3d(kilo_->getRotImu(), kilo_->getPosImu()), end_time,
-                       process_result.match_types);
+                       process_result.match_types, height);
     CloudPtr cloud_world = process_result.cloud_world;//    // 获取已经转换到世界坐标系下的当前帧点云。
     this->publishOdomTFPath(end_time, kilo_->getPosImu(), kilo_->getRotImu());//    // 发布当前位姿对应的里程计、TF 坐标变换和轨迹。
     this->publishPointcloudWorld(end_time, cloud_world);//    // 发布世界坐标系下的点云。

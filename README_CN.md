@@ -163,3 +163,7 @@ ros2 bag play ./slope_ros2
 # 免责声明
 
 本项目为个人学习项目，出于兴趣分享，学术上不必过度细究😄
+
+## 气压高度传感器（ROS 2）
+
+已集成 WIT 串口驱动和带慢变偏置的后端高度因子。联合启动、参数与 IESKF/图优化取舍见 [气压高度集成说明](doc/BAROMETER_INTEGRATION_CN.md)。

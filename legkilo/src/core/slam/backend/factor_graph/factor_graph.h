@@ -21,11 +21,13 @@
 
 #include <map>
 #include <memory>
+#include <optional>
 #include <string>
 #include <unordered_map>
 #include <vector>
 
 #include "common/math_utils.hpp"
+#include "common/barometer.hpp"
 #include "core/slam/backend/factor_graph/ceres_factor.h"
 #include "core/slam/backend/factor_graph/graph_utils.h"
 
@@ -81,6 +83,11 @@ class FactorGraph {
      *  - loop_edges_ 内部去重，同一 (i,j) 只会加入一次
      */
     void addLoopClosureEdge(NodeType i, NodeType j, const Eigen::Isometry3d& meas);
+
+    // At most one independent height observation per submap; returns false for
+    // disabled, duplicate, stale or outlying data. The local point is the sensor.
+    bool addBarometerHeight(NodeType id, const Eigen::Vector3d& sensor_in_submap,
+                            const HeightSample& sample, double frame_timestamp);
 
     /**
      * @brief 求解：调用 ceres::Solve；结束后写出 g2o 快照。
@@ -148,6 +155,25 @@ class FactorGraph {
 
     std::string g2o_output_path_;                            // saveG2o 输出路径（构造时确定）
     std::vector<StoreEdge> edges_;                           // 边快照，仅供 saveG2o 使用
+
+    struct BarometerObservation {
+        Eigen::Vector3d sensor_in_submap;
+        HeightSample sample;
+        double aligned_height;
+        double sigma;
+    };
+    bool barometer_enabled_ = false;
+    double barometer_height_sigma_ = 0.5;
+    double barometer_bias_random_walk_ = 0.02;
+    double barometer_loss_scale_ = 2.0;
+    double barometer_max_residual_ = 10.0;
+    double barometer_max_age_ = 0.2;
+    double barometer_max_vertical_speed_ = 2.0;
+    double barometer_datum_ = 0.0;
+    std::map<NodeType, double> barometer_biases_;  // stable storage for Ceres
+    std::map<NodeType, BarometerObservation> barometer_observations_;
+    std::optional<NodeType> last_barometer_node_;
+    std::string barometer_output_path_;
 
 };
 

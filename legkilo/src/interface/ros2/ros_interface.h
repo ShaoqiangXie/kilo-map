@@ -14,10 +14,12 @@
 #include <tf2_ros/transform_broadcaster.h>
 #include <rclcpp/executors/single_threaded_executor.hpp>
 #include <rclcpp/rclcpp.hpp>
+#include <geometry_msgs/msg/point_stamped.hpp>
 
 #include "common/math_utils.hpp"
 #include "common/pcl_types.h"
 #include "common/sensor_types.hpp"
+#include "common/barometer.hpp"
 #include "interface/common/options.h"
 #include "interface/common/ros_compat.h"
 
@@ -60,6 +62,7 @@ class RosInterface {
     void livoxLidarCallBack(ros_compat::LivoxCustomMsgConstPtr msg);
     void imuCallBack(ros_compat::ImuMsgConstPtr msg);
     void kinematicImuCallBack(ros_compat::HighStateMsgConstPtr msg);
+    void barometerCallback(geometry_msgs::msg::PointStamped::ConstSharedPtr msg);
     bool syncPackage();
     void publishOdomTFPath(double end_time, const Eigen::Vector3d& pos, const Eigen::Matrix3d& rot);
     void publishPointcloudWorld(double end_time, const CloudPtr& cloud_world);
@@ -74,6 +77,7 @@ class RosInterface {
     rclcpp::Subscription<ros_compat::LivoxCustomMsg>::SharedPtr sub_livox_lidar_raw_;
     rclcpp::Subscription<ros_compat::ImuMsg>::SharedPtr sub_imu_raw_;
     rclcpp::Subscription<ros_compat::HighStateMsg>::SharedPtr sub_kinematic_raw_;
+    rclcpp::Subscription<geometry_msgs::msg::PointStamped>::SharedPtr sub_barometer_;
     std::shared_ptr<rclcpp::executors::SingleThreadedExecutor> lidar_executor_;
     std::shared_ptr<rclcpp::executors::SingleThreadedExecutor> imu_executor_;
     std::shared_ptr<rclcpp::executors::SingleThreadedExecutor> kinematic_executor_;
@@ -105,6 +109,12 @@ class RosInterface {
     double lidar_end_time_ = 0.0;
     // Fusion timestamp convention: corrected_imu_time = raw_imu_time + imu_time_offset_.
     double imu_time_offset_ = 0.0;
+    bool barometer_enabled_ = false;
+    std::string barometer_topic_;
+    std::string barometer_frame_;
+    double barometer_time_offset_ = 0.0;
+    double barometer_max_age_ = 0.2;
+    HeightBuffer height_buffer_;
 
     ros_compat::PathMsg path_world_;
 
