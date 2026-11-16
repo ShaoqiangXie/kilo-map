@@ -122,12 +122,13 @@ void FactorGraph::addNode(NodeType id, const Eigen::Isometry3d &initial_pose) {
 void FactorGraph::addLoopClosureEdge(NodeType i, NodeType j, const Eigen::Isometry3d &meas) {
     if (loop_edges_.find({i, j}) != loop_edges_.end()) return;
     if (initial_poses_.find(i) == initial_poses_.end() || initial_poses_.find(j) == initial_poses_.end()) return;
-    LOG(INFO) << "Adding loop closure edge between " << i << " and " << j;
     loop_edges_.insert({{i, j}, graph::LoopEdge(i, j, meas)});
     //加入一条边
     addRelativeEdge(i, j, meas, odom_near_trans_sigma_ * loopclosure_trans_sigma_multiplier_,
                     odom_near_rot_sigma_deg_ * loopclosure_rot_sigma_multiplier_,
                     new ceres::CauchyLoss(loopclosure_loss_scale_));
+    LOG(INFO) << "\033[1;31m[LoopClosure][ADD_EDGE] pair=(" << i << "," << j
+              << ") total_loop_edges=" << loop_edges_.size() << " (constraint added to graph)\033[0m";
 }
 
 // 从 poses_ 中取出优化后的 (t, q) 并组装成 Isometry3d 返回

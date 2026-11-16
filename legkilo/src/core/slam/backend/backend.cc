@@ -51,6 +51,9 @@ Backend::Backend(const std::string& yaml_file) {
 
     // [步骤 5] 若开启回环，构造 LoopClosure 对象；否则 loop_closure_ 保持为空指针，后端会自动跳过回环相关逻辑
     bool loop_closure_enabled = yaml_helper.get<bool>("loop_closure_enable", true);
+    LOG(INFO) << "\033[1;31m[LoopClosure][CONFIG] loop_closure_enable=" << loop_closure_enabled
+              << " config_file=" << yaml_file
+              << (loop_closure_enabled ? " (enabled)" : " (disabled: loop detection will not run)") << "\033[0m";
     if (loop_closure_enabled) loop_closure_ = std::make_unique<LoopClosure>(yaml_file);//创建 LoopClosure 对象，loop_closure_为非空指针
 }
 
@@ -358,6 +361,8 @@ void Backend::fetchAndApplyLoopClosures() {
     this->updateRecordedSubmaps();
 
     if (viewer_interface_) { viewer_interface_->updateFinishedSubmapPose(optimized_poses); }
+    LOG(INFO) << "\033[1;31m[LoopClosure][OPTIMIZED] applied_loops=" << loops.size()
+              << " submaps=" << optimized_poses->size() << " (loop optimization finished)\033[0m";
 }
 //将所有已经完成的子地图信息同步到 SLAM 结果记录器，并把最新的后端状态写入文件。
 // ---------------------------------------------------------------

@@ -72,7 +72,6 @@ class RelativePoseFactor {
                         // 节点 a 当前估计位姿
         Eigen::Map<const Eigen::Matrix<T, 3, 1>> p_a(p_a_ptr);
         Eigen::Map<const Eigen::Quaternion<T>> q_a(q_a_ptr);
-
                         // 节点 b 当前估计位姿
         Eigen::Map<const Eigen::Matrix<T, 3, 1>> p_b(p_b_ptr);
         Eigen::Map<const Eigen::Quaternion<T>> q_b(q_b_ptr);
@@ -122,3 +121,11 @@ class RelativePoseFactor {
 }  // namespace graph
 }  // namespace legkilo
 #endif  // LEGKILO_CERES_FACTOR_H
+
+
+
+
+
+
+
+

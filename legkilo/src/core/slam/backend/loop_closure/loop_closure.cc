@@ -1,5 +1,6 @@
 #include "core/slam/backend/loop_closure/loop_closure.h"
 
+#include <algorithm>
 #include <cstdlib>
 
 #include <glog/logging.h>
@@ -27,8 +28,8 @@ LoopClosure::LoopClosure(const std::string& config_file) {
     YamlHelper yaml(config_file);
 
     // [步骤 1] 欧氏候选检测参数
-    search_radius_ = yaml.get<double>("loop_search_radius", 5.0);
-    min_id_separation_ = yaml.get<int>("loop_min_id_separation", 5);
+    search_radius_ = std::max(0.1, yaml.get<double>("loop_search_radius", 5.0));
+    min_id_separation_ = std::max(1, yaml.get<int>("loop_min_id_separation", 5));
     // [步骤 2] GICP 几何验证参数
     icp_max_correspondence_dist_ = yaml.get<double>("loop_icp_max_corr_dist", 1.0);
     icp_inlier_dist_threshold_ = yaml.get<double>("loop_icp_inlier_dist_threshold", 0.5);
@@ -50,11 +51,21 @@ LoopClosure::LoopClosure(const std::string& config_file) {
     // [步骤 5] PCD 目录：与 Backend 中 Submap::setSavePathFolder 一致，避免读到旧路径
     const std::string res_folder = yaml.get<std::string>("temp_result_save_folder", "temp");
     submap_pcd_folder_ = std::string(ROOT_DIR) + "result/" + res_folder + "/";
+    LOG(INFO) << "\033[1;31m[LoopClosure][PARAMS] search_radius_m=" << search_radius_
+              << " min_id_separation=" << min_id_separation_
+              << " min_source_inlier_ratio=" << icp_source_inlier_ratio_threshold_
+              << " max_attempts=" << verify_max_attempts_ << " kiss_enabled=" << loop_kiss_matcher_enabled_
+              << " kiss_refine_min_id_gap=" << kiss_refine_min_id_gap_
+              << " pcd_folder=" << submap_pcd_folder_ << "\033[0m";
 }
 
 LoopClosure::~LoopClosure() { this->stop(); }
 
-void LoopClosure::start() { worker_ = std::thread(&LoopClosure::workerLoop, this); }
+void LoopClosure::start() {
+    LOG(INFO) << "\033[1;31m[LoopClosure][START] detection worker started, stopping="
+              << stopping_.load(std::memory_order_acquire) << "\033[0m";
+    worker_ = std::thread(&LoopClosure::workerLoop, this);
+}
 
 // 停止：置标志 → 唤醒 wait → join
 void LoopClosure::stop() {
@@ -70,6 +81,8 @@ void LoopClosure::stop() {
 void LoopClosure::insert(IDPosesPtr optimized_poses) {
     if (!optimized_poses || optimized_poses->empty()) return;
 
+    LOG(INFO) << "\033[1;31m[LoopClosure][TRIGGER] finalized submap poses submitted, submaps="
+              << optimized_poses->size() << " latest_id=" << optimized_poses->back().first << "\033[0m";
     {
         std::lock_guard<std::mutex> lk(mutex_queue_);
         trigger_queue_.push_back(optimized_poses);
@@ -90,6 +103,9 @@ std::vector<LoopClosureOutput> LoopClosure::fetchVerified() {
         if (c.valid && !c.fetched) {
             outs.push_back({c.i, c.j, c.meas});
             c.fetched = true;
+            LOG(INFO) << "\033[1;31m[LoopClosure][FETCH] pair=(" << c.i << "," << c.j
+                      << ") valid=" << c.valid << " fetched=" << c.fetched
+                      << " (verified loop handed to backend)\033[0m";
         }
     }
     return outs;
@@ -117,7 +133,8 @@ void LoopClosure::workerLoop() {
             if (!trigger_queue_.empty()) {
                 if (trigger_queue_.size() > 1) {
                     // 若堆积说明验证跟不上后端节奏（GICP 太慢或子地图产出太快）
-                    LOG(WARNING) << "LoopClosure worker is falling behind! Queue size: " << trigger_queue_.size();
+                    LOG(WARNING) << "\033[1;31m[LoopClosure][QUEUE] worker is falling behind, queue_size="
+                                 << trigger_queue_.size() << " (using latest snapshot)\033[0m";
                 }
                 cur_input = trigger_queue_.back();  // 只取最新
                 trigger_queue_.clear();             // 丢弃过期快照
@@ -128,8 +145,19 @@ void LoopClosure::workerLoop() {
         if (!cur_input) continue;
 
         // [步骤 2] 生成候选：距离近且 ID 相隔远（详见 euclidean_method.cc）
+        const auto id_range = std::minmax_element(cur_input->begin(), cur_input->end(),
+                                                [](const auto& a, const auto& b) { return a.first < b.first; });
+        const NodeType max_id_gap = id_range.second->first - id_range.first->first;
+        const bool id_gap_ready = max_id_gap >= min_id_separation_;
+        LOG(INFO) << "\033[1;31m[LoopClosure][DETECT_START] submaps=" << cur_input->size()
+                  << " id_range=[" << id_range.first->first << "," << id_range.second->first
+                  << "] max_id_gap=" << max_id_gap << " min_id_separation=" << min_id_separation_
+                  << " id_gap_ready=" << id_gap_ready << " search_radius_m=" << search_radius_ << "\033[0m";
         const auto detect_result = detector_->detectLatest(*cur_input);
         std::vector<Candidate> verified_candidates;
+        size_t new_candidates = 0;
+        size_t already_valid = 0;
+        size_t attempts_exhausted = 0;
 
         // [步骤 3~4] 更新候选表 + 挑出待验证的
         {
@@ -144,24 +172,51 @@ void LoopClosure::workerLoop() {
                     c.meas = cur_input->at(ij.first).second.inverse() *
                              cur_input->at(ij.second).second;  // initial guess from optimized poses
                     history_candidates_.insert({key, c});
+                    ++new_candidates;
+                    LOG(INFO) << "\033[1;31m[LoopClosure][CANDIDATE] pair=(" << c.i << "," << c.j
+                              << ") distance_m=" << c.meas.translation().norm() << " id_gap=" << c.j - c.i
+                              << " attempts=" << c.attempts << " valid=" << c.valid
+                              << " fetched=" << c.fetched << "\033[0m";
                 }
             }
 
             // 选出：还没通过 && 尝试次数未超限 —— 拷一份到 verified_candidates 避免持锁跑 verify
             for (const auto& kv : history_candidates_) {
                 const auto& c = kv.second;
-                if (c.valid || c.attempts >= verify_max_attempts_) continue;
+                if (c.valid) {
+                    ++already_valid;
+                    continue;
+                }
+                if (c.attempts >= verify_max_attempts_) {
+                    ++attempts_exhausted;
+                    continue;
+                }
                 verified_candidates.push_back(c);
             }
         }
 
+        LOG(INFO) << "\033[1;31m[LoopClosure][DETECT_RESULT] candidates=" << detect_result.size()
+                  << " new_candidates=" << new_candidates << " pending_verify=" << verified_candidates.size()
+                  << " history_valid=" << already_valid << " history_attempts_exhausted=" << attempts_exhausted
+                  << "\033[0m";
+        if (detect_result.empty()) {
+            const char* reason = cur_input->size() < 2 ? "need_at_least_2_submaps"
+                                 : !id_gap_ready ? "id_gap_below_min"
+                                                 : "no_pair_within_radius_and_id_gap";
+            LOG(INFO) << "\033[1;31m[LoopClosure][NO_CANDIDATE] reason=" << reason << "\033[0m";
+        }
         if (verified_candidates.empty()) continue;
-
-        LOG(INFO) << "Verifying candidate number: " << verified_candidates.size();
 
         // [步骤 5] 逐个跑 verify（GICP + 可选 KISS-Matcher），不持锁
         for (auto& c : verified_candidates) {
+            LOG(INFO) << "\033[1;31m[LoopClosure][VERIFY_START] pair=(" << c.i << "," << c.j
+                      << ") attempt=" << c.attempts + 1 << "/" << verify_max_attempts_ << "\033[0m";
             Timer::measure("LoopClosure::verify", [&]() { c.valid = this->verify(c.i, c.j, c.meas); });
+            LOG(INFO) << "\033[1;31m[LoopClosure][VERIFY_RESULT] pair=(" << c.i << "," << c.j
+                      << ") attempt=" << c.attempts + 1 << "/" << verify_max_attempts_
+                      << " valid=" << c.valid << " fetched=" << c.fetched
+                      << " retry_allowed=" << (!c.valid && c.attempts + 1 < verify_max_attempts_)
+                      << (c.valid ? " (loop accepted)" : " (loop rejected)") << "\033[0m";
         }
 
         // [步骤 6] 把结果写回 history_candidates_（重新持锁）
@@ -200,9 +255,22 @@ bool LoopClosure::verify(NodeType i, NodeType j, Eigen::Isometry3d& T_ij_out) {
 
     CloudPtr cloud_i = pcl_utils::makeCloud<PointType>();
     CloudPtr cloud_j = pcl_utils::makeCloud<PointType>();
-    if (pcl::io::loadPCDFile(fi, *cloud_i) != 0) return false;
-    if (pcl::io::loadPCDFile(fj, *cloud_j) != 0) return false;
-    if (cloud_i->empty() || cloud_j->empty()) return false;
+    if (pcl::io::loadPCDFile(fi, *cloud_i) != 0) {
+        LOG(INFO) << "\033[1;31m[LoopClosure][VERIFY_REJECT] pair=(" << i << "," << j
+                  << ") reason=pcd_load_failed file=" << fi << "\033[0m";
+        return false;
+    }
+    if (pcl::io::loadPCDFile(fj, *cloud_j) != 0) {
+        LOG(INFO) << "\033[1;31m[LoopClosure][VERIFY_REJECT] pair=(" << i << "," << j
+                  << ") reason=pcd_load_failed file=" << fj << "\033[0m";
+        return false;
+    }
+    if (cloud_i->empty() || cloud_j->empty()) {
+        LOG(INFO) << "\033[1;31m[LoopClosure][VERIFY_REJECT] pair=(" << i << "," << j
+                  << ") reason=empty_cloud target_points=" << cloud_i->size()
+                  << " source_points=" << cloud_j->size() << "\033[0m";
+        return false;
+    }
 
     // [步骤 2] 转成 small_gicp::PointCloud（内部会带协方差和法线容器）
     auto target_vec = pcl_utils::PclCloudToVecCloud(cloud_i);
@@ -291,7 +359,7 @@ bool LoopClosure::verify(NodeType i, NodeType j, Eigen::Isometry3d& T_ij_out) {
     const bool verified =
         selected_result.converged && selected_result.source_inlier_ratio >= icp_source_inlier_ratio_threshold_;
 
-    LOG(INFO) << "LoopClosure verify [" << i << ", " << j << "]"
+    LOG(INFO) << "\033[1;31m[LoopClosure][GICP_RESULT] pair=(" << i << "," << j << ")"
               << " id_gap=" << id_gap << " result1_converged=" << result1.converged
               << " result1_error=" << result1.error << " result1_num_inliers=" << result1.num_inliers
               << " result1_source_inlier_ratio=" << result1.source_inlier_ratio << " kiss_checked=" << kiss_checked
@@ -300,7 +368,10 @@ bool LoopClosure::verify(NodeType i, NodeType j, Eigen::Isometry3d& T_ij_out) {
               << " result2_num_inliers=" << result2.num_inliers
               << " result2_source_inlier_ratio=" << result2.source_inlier_ratio
               << " selected=" << (used_result2 ? "result2" : "result1")
-              << " min_source_inlier_ratio=" << icp_source_inlier_ratio_threshold_ << " verified=" << verified;
+              << " converged=" << selected_result.converged
+              << " source_inlier_ratio=" << selected_result.source_inlier_ratio
+              << " min_source_inlier_ratio=" << icp_source_inlier_ratio_threshold_ << " verified=" << verified
+              << "\033[0m";
 
     return verified;
 }

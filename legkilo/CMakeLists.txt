@@ -7,7 +7,10 @@ set(CMAKE_EXPORT_COMPILE_COMMANDS ON)
 option(LEGKILO_BUILD_TESTS "Build test utilities under legkilo/test" OFF)
 option(IRIDESCENCE_VIEWER "Build Iridescence viewer" ON)
 option(SMALL_GICP_ONLY_HEADER "Use only header files for small GICP" ON)
-option(LEGKILO_MARCH_NATIVE "Use -march=native for host CPU optimization" ON)
+# Prebuilt Ceres/PCL use Eigen's baseline alignment. AVX/AVX512 enabled by
+# -march=native changes Eigen's inline allocator (32/64 bytes versus 16),
+# which can be selected by the linker inside Ceres and then freed incorrectly.
+option(LEGKILO_MARCH_NATIVE "Use -march=native (requires ABI-compatible Ceres/PCL builds)" OFF)
 
 message(STATUS "CMake build type: ${CMAKE_BUILD_TYPE}")
 
@@ -19,6 +22,9 @@ set(CMAKE_CXX_EXTENSIONS OFF)
 set(CMAKE_CXX_FLAGS "${CMAKE_CXX_FLAGS} -pthread -fexceptions")
 set(CMAKE_CXX_FLAGS_RELEASE "-O3 ${CMAKE_CXX_FLAGS}")
 if(LEGKILO_MARCH_NATIVE)
+  message(WARNING
+      "LEGKILO_MARCH_NATIVE requires Ceres/PCL built with matching Eigen alignment. "
+      "With prebuilt libraries use -DLEGKILO_MARCH_NATIVE=OFF to avoid invalid frees.")
   set(CMAKE_CXX_FLAGS_RELEASE "${CMAKE_CXX_FLAGS_RELEASE} -march=native")
 endif()
 set(CMAKE_CXX_FLAGS_DEBUG "-O0 -g -ggdb ${CMAKE_CXX_FLAGS}")

@@ -10,3 +10,7 @@ add_executable(test_barometer
 )
 target_link_libraries(test_barometer PRIVATE ceres yaml-cpp ${GLOG_LIBRARIES})
 add_test(NAME barometer_fusion COMMAND test_barometer)
+
+add_executable(test_pose_graph_solver test_pose_graph_solver.cc)
+target_link_libraries(test_pose_graph_solver PRIVATE ${PROJECT_NAME}.lib)
+add_test(NAME pose_graph_solver COMMAND test_pose_graph_solver)

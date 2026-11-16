@@ -69,6 +69,14 @@ catkin_make # 或 catkin build
 colcon build
 ```
 
+使用预编译的 Ceres/PCL 时，请保持 `LEGKILO_MARCH_NATIVE=OFF`（默认值）。
+`-march=native` 可能改变 Eigen 的内存对齐及分配方式，在因子图稀疏求解时触发
+`double free or corruption (out)`。已有构建缓存需显式关闭该选项并重新编译：
+
+```bash
+colcon build --packages-select legkilo --cmake-args -DLEGKILO_MARCH_NATIVE=OFF
+```
+
 
 # Run
 

@@ -73,6 +73,15 @@ catkin_make # or catkin build
 colcon build
 ```
 
+Keep `LEGKILO_MARCH_NATIVE=OFF` (the default) when using prebuilt Ceres/PCL.
+`-march=native` can change Eigen's alignment and allocator ABI, causing
+`double free or corruption (out)` during sparse pose graph solves. Explicitly
+reset the option and rebuild if an existing build cache enabled it:
+
+```bash
+colcon build --packages-select legkilo --cmake-args -DLEGKILO_MARCH_NATIVE=OFF
+```
+
 # Run
 
 ## Public dataset
