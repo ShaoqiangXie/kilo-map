@@ -1,6 +1,7 @@
 ﻿#include "core/slam/frontend/KILO.h"
 
 #include <algorithm>
+#include <chrono>
 #include <cmath>
 #include <iomanip>
 #include <limits>
@@ -46,32 +47,7 @@ inline double robustVarianceScale(double weight) {
 constexpr GaussianVoxelMap::ResidualNoise kFirstStepLidarNoise{1.0, 1e-2, 10.0, 1e-2};
 constexpr GaussianVoxelMap::ResidualNoise kSecondStepLidarNoise{1.0, 1e-3, 10.0, 1e-2};
 
-struct FrameDiagnosticStats {
-    uint64_t frame_id = 0;
-    double lidar_begin_time = 0.0;
-    double lidar_end_time = 0.0;
-    size_t imu_input_num = 0;
-    size_t imu_remaining_num = 0;
-    size_t raw_points = 0;
-    size_t down_points = 0;
-    size_t p2p_first = 0;
-    size_t ndt_first = 0;
-    size_t p2p_second = 0;
-    size_t ndt_second = 0;
-    bool second_step_executed = false;
-    const char* lidar_diagnostic_stage = "none";
-    double p2p_residual_median = std::numeric_limits<double>::quiet_NaN();
-    double p2p_residual_p95 = std::numeric_limits<double>::quiet_NaN();
-    double p2p_weight_mean = std::numeric_limits<double>::quiet_NaN();
-    size_t p2p_nonfinite_count = 0;
-    double ndt_residual_median = std::numeric_limits<double>::quiet_NaN();
-    double ndt_residual_p95 = std::numeric_limits<double>::quiet_NaN();
-    double ndt_weight_mean = std::numeric_limits<double>::quiet_NaN();
-    size_t ndt_nonfinite_count = 0;
-    double information_min_eigenvalue = std::numeric_limits<double>::quiet_NaN();
-    size_t ieskf_iterations_used = 0;
-    bool ieskf_converged = false;
-};
+using FrameDiagnosticStats = FrontendRegistrationResult;
 
 struct ResidualSummary {
     double median = std::numeric_limits<double>::quiet_NaN();
@@ -644,8 +620,8 @@ KILO::LidarUpdateDiagnostics KILO::predictUpdatePoint(const double current_time,
     LidarUpdateDiagnostics diagnostics;
     diagnostics.p2p_count = p2p_count;
     diagnostics.ndt_count = ndt_count;
-    const bool collect_diagnostics =
-        !two_step_lidar_eskf_ && (frontend_diagnostic_print_ || frontend_diagnostic_csv_);
+    // The live output needs residuals even when terminal/CSV output is disabled.
+    const bool collect_diagnostics = !two_step_lidar_eskf_;
     if (collect_diagnostics) {
         diagnostics.p2p_residuals.reserve(p2p_count);
         diagnostics.ndt_residuals.reserve(ndt_count);
@@ -755,7 +731,6 @@ KILO::LidarUpdateDiagnostics KILO::predictUpdateCloud(const GaussCloud& cloud_bo
     size_t ndt_valid_num = 0;
     bool converge = false;
     LidarUpdateDiagnostics diagnostics;
-    const bool collect_diagnostics = frontend_diagnostic_print_ || frontend_diagnostic_csv_;
 
     for (; iteration < ieskf_max_iterations_; ++iteration) {
         p2p_valid_num = 0;
@@ -805,10 +780,8 @@ KILO::LidarUpdateDiagnostics KILO::predictUpdateCloud(const GaussCloud& cloud_bo
         diagnostics = LidarUpdateDiagnostics{};
         diagnostics.p2p_count = p2p_valid_num;
         diagnostics.ndt_count = ndt_valid_num;
-        if (collect_diagnostics) {
-            diagnostics.p2p_residuals.reserve(p2p_valid_num);
-            diagnostics.ndt_residuals.reserve(ndt_valid_num);
-        }
+        diagnostics.p2p_residuals.reserve(p2p_valid_num);
+        diagnostics.ndt_residuals.reserve(ndt_valid_num);
         diagnostics.ieskf_iterations_used = iteration + 1;
         if (match_types && match_types->size() == N) {
             std::fill(match_types->begin(), match_types->end(), LidarMatchType::Unused);//记录每个点使用了哪一种匹配
@@ -842,16 +815,14 @@ KILO::LidarUpdateDiagnostics KILO::predictUpdateCloud(const GaussCloud& cloud_bo
                 const double effective_weight = 1.0 / variance_scale;
                 obs_shared.pt_R(row) = variance_scale;
                 const double residual_abs = std::abs(p2p_results[k].r(0, 0));
-                if (collect_diagnostics) {
-                    if (std::isfinite(residual_abs) && std::isfinite(effective_weight) &&
-                        p2p_results[k].J.allFinite()) {
-                        diagnostics.p2p_residuals.push_back(residual_abs);
-                        diagnostics.p2p_weight_sum += effective_weight;
-                        diagnostics.information.noalias() +=
-                            effective_weight * p2p_results[k].J.transpose() * p2p_results[k].J;
-                    } else {
-                        ++diagnostics.p2p_nonfinite_count;
-                    }
+                if (std::isfinite(residual_abs) && std::isfinite(effective_weight) &&
+                    p2p_results[k].J.allFinite()) {
+                    diagnostics.p2p_residuals.push_back(residual_abs);
+                    diagnostics.p2p_weight_sum += effective_weight;
+                    diagnostics.information.noalias() +=
+                        effective_weight * p2p_results[k].J.transpose() * p2p_results[k].J;
+                } else {
+                    ++diagnostics.p2p_nonfinite_count;
                 }
                 ++row;
             }
@@ -864,16 +835,14 @@ KILO::LidarUpdateDiagnostics KILO::predictUpdateCloud(const GaussCloud& cloud_bo
                 const double effective_weight = 1.0 / variance_scale;//计算实际采用的权重
                 obs_shared.pt_R.segment<3>(row) = variance_scale * Eigen::Vector3d::Ones();//给这个 NDT 匹配的三行观测设置方差
                 const double residual_norm = ndt_results[m].r.norm();//residual_norm = √(r₁² + r₂² + r₃²)
-                if (collect_diagnostics) {
-                    if (std::isfinite(residual_norm) && std::isfinite(effective_weight) &&
-                        ndt_results[m].J.allFinite()) {
-                        diagnostics.ndt_residuals.push_back(residual_norm);
-                        diagnostics.ndt_weight_sum += effective_weight;
-                        diagnostics.information.noalias() +=
-                            effective_weight * ndt_results[m].J.transpose() * ndt_results[m].J;
-                    } else {
-                        ++diagnostics.ndt_nonfinite_count;
-                    }
+                if (std::isfinite(residual_norm) && std::isfinite(effective_weight) &&
+                    ndt_results[m].J.allFinite()) {
+                    diagnostics.ndt_residuals.push_back(residual_norm);
+                    diagnostics.ndt_weight_sum += effective_weight;
+                    diagnostics.information.noalias() +=
+                        effective_weight * ndt_results[m].J.transpose() * ndt_results[m].J;
+                } else {
+                    ++diagnostics.ndt_nonfinite_count;
                 }
                 row += 3;
             }
@@ -1032,6 +1001,7 @@ bool KILO::predictUpdateKinImu(const common::KinImuMeas& kin_imu) {
 //   每桶前先把 IMU/KinImu 里时间戳更早的消息全部消费掉。
 // ==========================================================================
 ProcessResult KILO::process(common::MeasGroup& measure) {
+    const auto processing_begin = std::chrono::steady_clock::now();
     ProcessResult result;
 
     // ---- 从测量包中取出原始点云与 IMU/KinImu 队列 ----
@@ -1049,7 +1019,7 @@ ProcessResult KILO::process(common::MeasGroup& measure) {
 
 
     //DEBUG-------------------------------输出这一帧的信息-  这里只是定义，还没有执行----------------------
-    FrameDiagnosticStats diagnostic;//诊断信息     帧序号、雷达开始时间、雷达结束时间、IMU输入数量、IMU剩余数量、原始点云数量、降采样点云数量
+    auto& diagnostic = result.registration;
     diagnostic.frame_id = diagnostic_frame_id_++;
     diagnostic.lidar_begin_time = begin_time;
     diagnostic.lidar_end_time = end_time;
@@ -1059,7 +1029,18 @@ ProcessResult KILO::process(common::MeasGroup& measure) {
     diagnostic.imu_remaining_num = diagnostic.imu_input_num;
     diagnostic.raw_points = cloud_raw->size();
     if (frontend_diagnostic_print_) { printFrameBegin(diagnostic); }
-    const auto emitFrameDiagnostic = [this, &diagnostic](const char* status) {
+    const auto emitFrameDiagnostic = [this, &diagnostic, &result, processing_begin](const char* status) {
+        diagnostic.valid = result.valid;
+        diagnostic.status = status;
+        diagnostic.position = eskf_->getPos();
+        diagnostic.rpy_degrees = rotationToRpyDegrees(eskf_->getRot());
+        diagnostic.velocity = eskf_->getVel();
+        diagnostic.frame_delta_translation =
+            diagnostic_has_previous_pose_ ? (eskf_->getPos() - diagnostic_previous_pos_).norm() : 0.0;
+        diagnostic.frame_delta_rotation =
+            diagnostic_has_previous_pose_ ? rotationDeltaDegrees(diagnostic_previous_rot_, eskf_->getRot()) : 0.0;
+        diagnostic.processing_time_ms =
+            std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - processing_begin).count();
         if (frontend_diagnostic_print_) {
             printFrameEnd(diagnostic, eskf_->state(), diagnostic_has_previous_pose_, diagnostic_previous_rot_,
                           diagnostic_previous_pos_, status);

@@ -13,13 +13,13 @@ def generate_launch_description():
         [
             DeclareLaunchArgument(
                 "config_file",
-                default_value=PathJoinSubstitution([package_share, "config", "mid360_private.yaml"]),
+                default_value=PathJoinSubstitution([package_share, "config", "mid360_20261030.yaml"]),
             ),
             Node(
                 package="legkilo",
                 executable="legkilo_node",
                 name="legkilo_node",
-                output="screen",
+                output="both",
                 arguments=["--config_file", config_file],
             ),
         ]

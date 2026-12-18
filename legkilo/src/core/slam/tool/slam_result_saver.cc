@@ -1,12 +1,17 @@
 #include "core/slam/tool/slam_result_saver.h"
 
 #include <algorithm>
+#include <array>
+#include <cerrno>
 #include <cmath>
+#include <cstdio>
+#include <ctime>
 #include <fstream>
 #include <iomanip>
 #include <list>
 #include <sstream>
 #include <stdexcept>
+#include <system_error>
 
 #include <glog/logging.h>
 #include <pcl/io/pcd_io.h>
@@ -94,7 +99,22 @@ std::string makeTrajectoryFilename(TrajectoryType type, CoordType coord_type, Tr
     return trajectoryTypeToString(type) + "_" + coordTypeToString(coord_type) + "_" + formatToString(format) + ".txt";
 }
 
-std::string normalizePath(const std::string& path) { return fs::absolute(fs::path(path)).lexically_normal().string(); }
+std::string exportTimestamp() {
+    const std::time_t now = std::time(nullptr);
+    std::tm local_time{};
+    if (!localtime_r(&now, &local_time)) { throw std::runtime_error("Failed to calculate export timestamp"); }
+
+    std::ostringstream timestamp;
+    timestamp << std::put_time(&local_time, "%Y%m%d_%H%M%S");
+    return timestamp.str();
+}
+
+std::string exportName(const std::string& name, const std::string& timestamp, size_t attempt) {
+    if (attempt == 0) return name;
+    const fs::path path(name);
+    const std::string suffix = attempt > 1 ? "_" + timestamp + "_" + std::to_string(attempt) : "_" + timestamp;
+    return path.stem().string() + suffix + path.extension().string();
+}
 
 bool isPathPrefix(const fs::path& prefix, const fs::path& path) {
     auto prefix_it = prefix.begin();
@@ -165,9 +185,23 @@ void writeTileScheme(const std::string& filepath, CoordType coord_type, double t
     ofs << "voxel_resolution: " << voxel_resolution << "\n";
 }
 
-void copyFileOverwrite(const std::string& src, const std::string& dst) {
-    if (!fs::exists(src)) { throw std::runtime_error("Failed to find file: " + src); }
-    fs::copy_file(src, dst, fs::copy_option::overwrite_if_exists);
+void copyExportFile(const std::string& src, const std::string& dst) {
+    std::ifstream input(src, std::ios::binary);
+    if (!input) { throw std::runtime_error("Failed to read export source: " + src); }
+
+    // Read and write bytes so exports also work across filesystems such as ext4 to NTFS.
+    // The caller has reserved a fresh output directory for these files.
+    std::ofstream output(dst, std::ios::binary);
+    if (!output) { throw std::runtime_error("Failed to open export file: " + dst); }
+    std::array<char, 64 * 1024> buffer;
+    while (input) {
+        input.read(buffer.data(), buffer.size());
+        output.write(buffer.data(), input.gcount());
+        if (!output) { throw std::runtime_error("Failed to write export file: " + dst); }
+    }
+    if (!input.eof() || input.bad()) { throw std::runtime_error("Failed to read export source: " + src); }
+    output.close();
+    if (!output) { throw std::runtime_error("Failed to close export file: " + dst); }
 }
 
 }  // namespace
@@ -200,6 +234,7 @@ bool SLAMResultSaver::run(guik::ProgressInterface& progress_interface) {
 
         progress_interface.set_text("Preparing output folder");
         prepareOutputFolder();
+        export_timestamp_ = exportTimestamp();
         progress_interface.increment();
 
         progress_interface.set_text("Loading runtime records");
@@ -236,14 +271,45 @@ void SLAMResultSaver::prepareOutputFolder() const {
     if (input_result_folder_.empty()) { throw std::runtime_error("Input result folder is empty"); }
     if (save_result_folder_.empty()) { throw std::runtime_error("Output result folder is empty"); }
 
-    const fs::path input_path = fs::path(normalizePath(input_result_folder_));
-    const fs::path output_path = fs::path(normalizePath(save_result_folder_));
+    const fs::path input_path = fs::weakly_canonical(fs::absolute(input_result_folder_));
+    const fs::path output_path = fs::weakly_canonical(fs::absolute(save_result_folder_));
     if (input_path == output_path || isPathPrefix(output_path, input_path)) {
         throw std::runtime_error("Output folder cannot be the same as or parent of input result folder");
     }
 
     file_io::ensureDirectory(save_result_folder_);
-    file_io::clearDirectoryContents(save_result_folder_);
+}
+
+std::string SLAMResultSaver::createOutputDirectory(const std::string& name) const {
+    for (size_t attempt = 0;; ++attempt) {
+        const std::string relative_name = exportName(name, export_timestamp_, attempt);
+        const std::string path = joinPath(save_result_folder_, relative_name);
+        boost::system::error_code error;
+        if (fs::create_directory(path, error)) return relative_name;
+        if (error && error != boost::system::errc::file_exists) {
+            throw std::runtime_error("Failed to create export directory: " + path + ": " + error.message());
+        }
+    }
+}
+
+std::string SLAMResultSaver::writeOutputDocument(const std::string& name, const std::string& contents) const {
+    for (size_t attempt = 0;; ++attempt) {
+        const std::string path = joinPath(save_result_folder_, exportName(name, export_timestamp_, attempt));
+        // Exclusive creation lets simultaneous exports reserve names without overwriting.
+        std::FILE* file = std::fopen(path.c_str(), "wx");
+        if (!file) {
+            const int error = errno;
+            if (error == EEXIST) continue;
+            throw std::system_error(error, std::generic_category(), "Failed to create export file: " + path);
+        }
+
+        const auto written = std::fwrite(contents.data(), 1, contents.size(), file);
+        const int close_status = std::fclose(file);
+        if (written != contents.size() || close_status != 0) {
+            throw std::runtime_error("Failed to write export file: " + path);
+        }
+        return path;
+    }
 }
 
 void SLAMResultSaver::loadRuntimeRecords() {
@@ -322,19 +388,19 @@ void SLAMResultSaver::copyConfigSnapshot(std::vector<std::string>& exported_file
     const std::string input_config = joinPath(input_result_folder_, "config.yaml");
     if (!fs::exists(input_config)) return;
 
-    const std::string configs_dir = joinPath(save_result_folder_, "configs");
-    file_io::ensureDirectory(configs_dir);
+    const std::string configs_name = createOutputDirectory("configs");
+    const std::string configs_dir = joinPath(save_result_folder_, configs_name);
     const std::string output_config = joinPath(configs_dir, "slam.yaml");
-    fs::copy_file(input_config, output_config, fs::copy_option::overwrite_if_exists);
-    exported_files.push_back("configs/slam.yaml");
+    copyExportFile(input_config, output_config);
+    exported_files.push_back(joinPath(configs_name, "slam.yaml"));
 }
 
 void SLAMResultSaver::saveTrajectories(std::vector<std::string>& exported_files) const {
     if (!traj_enable_) return;
     if (frames_.empty()) { throw std::runtime_error("No frontend frame records found"); }
 
-    const std::string trajectories_dir = joinPath(save_result_folder_, "trajectories");
-    file_io::ensureDirectory(trajectories_dir);
+    const std::string trajectories_name = createOutputDirectory("trajectories");
+    const std::string trajectories_dir = joinPath(save_result_folder_, trajectories_name);
 
     auto save_trajectory = [&](TrajectoryType type, const std::vector<StampedPose>& trajectory) {
         const std::string filename = makeTrajectoryFilename(type, traj_coord_type_, traj_format_);
@@ -363,10 +429,11 @@ void SLAMResultSaver::saveTrajectories(std::vector<std::string>& exported_files)
             for (const auto& entry : trajectory) {
                 ts_ofs << std::fixed << std::setprecision(9) << entry.timestamp << "\n";
             }
-            exported_files.push_back("trajectories/" + filename.substr(0, filename.size() - 4) + "_timestamps.txt");
+            exported_files.push_back(joinPath(trajectories_name, filename.substr(0, filename.size() - 4) +
+                                                                  "_timestamps.txt"));
         }
 
-        exported_files.push_back("trajectories/" + filename);
+        exported_files.push_back(joinPath(trajectories_name, filename));
     };
 
     if (traj_type_ == TrajectoryType::FRONTEND || traj_type_ == TrajectoryType::ALL) {
@@ -393,9 +460,9 @@ void SLAMResultSaver::saveSLAMRunningResults(std::vector<std::string>& exported_
     if (!slam_running_enable_) return;
     if (submaps_.empty()) { throw std::runtime_error("No submap records found"); }
 
-    const std::string runtime_dir = joinPath(save_result_folder_, "slam_runtime");
+    const std::string runtime_name = createOutputDirectory("slam_runtime");
+    const std::string runtime_dir = joinPath(save_result_folder_, runtime_name);
     const std::string submaps_dir = joinPath(runtime_dir, "submaps");
-    file_io::ensureDirectory(runtime_dir);
     file_io::ensureDirectory(submaps_dir);
 
     std::vector<SubmapRecord> submap_records;
@@ -411,7 +478,7 @@ void SLAMResultSaver::saveSLAMRunningResults(std::vector<std::string>& exported_
 
         for (const auto& submap : submap_records) {
             const std::string filename = "submap_" + std::to_string(submap.submap_id) + ".pcd";
-            copyFileOverwrite(submap.pcd_path, joinPath(submaps_dir, filename));
+            copyExportFile(submap.pcd_path, joinPath(submaps_dir, filename));
             ofs << submap.submap_id << ",";
             writePoseCsv(ofs, submap.backend_origin);
             ofs << ",submaps/" << filename << "\n";
@@ -454,15 +521,16 @@ void SLAMResultSaver::saveSLAMRunningResults(std::vector<std::string>& exported_
         ofs << "- `graph_summary.yaml`: factor-graph and loop-closure weights used by the backend.\n";
     }
 
-    exported_files.push_back("slam_runtime/submap_index.csv");
-    exported_files.push_back("slam_runtime/loop_edges.csv");
-    exported_files.push_back("slam_runtime/graph_summary.yaml");
-    exported_files.push_back("slam_runtime/README.md");
-    exported_files.push_back("slam_runtime/submaps/");
+    exported_files.push_back(joinPath(runtime_name, "submap_index.csv"));
+    exported_files.push_back(joinPath(runtime_name, "loop_edges.csv"));
+    exported_files.push_back(joinPath(runtime_name, "graph_summary.yaml"));
+    exported_files.push_back(joinPath(runtime_name, "README.md"));
+    exported_files.push_back(joinPath(runtime_name, "submaps/"));
 }
 
 void SLAMResultSaver::saveSubmapGlobalMap(std::vector<std::string>& exported_files) const {
-    const std::string submaps_dir = joinPath(save_result_folder_, "submaps_global");
+    const std::string submaps_name = createOutputDirectory("submaps_global");
+    const std::string submaps_dir = joinPath(save_result_folder_, submaps_name);
     const std::string clouds_dir = joinPath(submaps_dir, "clouds");
     file_io::ensureDirectory(clouds_dir);
 
@@ -489,13 +557,13 @@ void SLAMResultSaver::saveSubmapGlobalMap(std::vector<std::string>& exported_fil
         ofs << "," << "clouds/" << filename << "\n";
     }
 
-    exported_files.push_back("submaps_global/submap_index.csv");
-    exported_files.push_back("submaps_global/clouds/");
+    exported_files.push_back(joinPath(submaps_name, "submap_index.csv"));
+    exported_files.push_back(joinPath(submaps_name, "clouds/"));
 }
 
 void SLAMResultSaver::saveSingleGlobalMap(std::vector<std::string>& exported_files) const {
-    const std::string global_map_dir = joinPath(save_result_folder_, "global_map");
-    file_io::ensureDirectory(global_map_dir);
+    const std::string global_map_name = createOutputDirectory("global_map");
+    const std::string global_map_dir = joinPath(save_result_folder_, global_map_name);
 
     CloudPtr cloud_global = pcl_utils::makeCloud<PointType>();
 
@@ -523,13 +591,13 @@ void SLAMResultSaver::saveSingleGlobalMap(std::vector<std::string>& exported_fil
     ofs << "voxel_resolution: " << global_map_voxel_resolution_ << "\n";
     ofs << "point_num: " << cloud_global->size() << "\n";
 
-    exported_files.push_back("global_map/global_map.pcd");
-    exported_files.push_back("global_map/summary.yaml");
+    exported_files.push_back(joinPath(global_map_name, "global_map.pcd"));
+    exported_files.push_back(joinPath(global_map_name, "summary.yaml"));
 }
 
 void SLAMResultSaver::saveTiledGlobalMap(std::vector<std::string>& exported_files) const {
-    const std::string tiles_dir = joinPath(save_result_folder_, "map_tiles");
-    file_io::ensureDirectory(tiles_dir);
+    const std::string tiles_name = createOutputDirectory("map_tiles");
+    const std::string tiles_dir = joinPath(save_result_folder_, tiles_name);
 
     TiledMap tiled_map;
     tiled_map.setTileSize(global_map_tile_size_);
@@ -613,15 +681,14 @@ void SLAMResultSaver::saveTiledGlobalMap(std::vector<std::string>& exported_file
                     global_map_downsample_enable_, global_map_voxel_resolution_);
     tiled_map.writeIndex(joinPath(tiles_dir, "tile_index.csv"));
 
-    exported_files.push_back("map_tiles/tile_scheme.yaml");
-    exported_files.push_back("map_tiles/tile_index.csv");
-    exported_files.push_back("map_tiles/clouds/");
+    exported_files.push_back(joinPath(tiles_name, "tile_scheme.yaml"));
+    exported_files.push_back(joinPath(tiles_name, "tile_index.csv"));
+    exported_files.push_back(joinPath(tiles_name, "clouds/"));
 }
 
 void SLAMResultSaver::writeDocuments(const std::vector<std::string>& exported_files) const {
     {
-        std::ofstream ofs(joinPath(save_result_folder_, "README.md"), std::ios::out | std::ios::trunc);
-        if (!ofs.is_open()) { throw std::runtime_error("Failed to write README.md"); }
+        std::ostringstream ofs;
 
         ofs << "# SLAM Result\n\n";
         ofs << "This folder stores exported results from `" << input_result_folder_ << "`.\n\n";
@@ -657,7 +724,7 @@ void SLAMResultSaver::writeDocuments(const std::vector<std::string>& exported_fi
 
         ofs << "\n## Runtime Result\n\n";
         if (slam_running_enable_) {
-            ofs << "- Exported to `slam_runtime/` for offline editing.\n";
+            ofs << "- Runtime results for offline editing are listed below.\n";
             ofs << "- Includes copied submap point clouds, optimized submap poses, verified loop edges, and graph "
                    "weights.\n";
         } else {
@@ -666,11 +733,11 @@ void SLAMResultSaver::writeDocuments(const std::vector<std::string>& exported_fi
 
         ofs << "\n## Files\n\n";
         for (const auto& filepath : exported_files) ofs << "- `" << filepath << "`\n";
+        writeOutputDocument("README.md", ofs.str());
     }
 
     {
-        std::ofstream ofs(joinPath(save_result_folder_, "manifest.yaml"), std::ios::out | std::ios::trunc);
-        if (!ofs.is_open()) { throw std::runtime_error("Failed to write manifest.yaml"); }
+        std::ostringstream ofs;
 
         ofs << "version: 1\n";
         ofs << "input_dir: " << input_result_folder_ << "\n";
@@ -691,6 +758,8 @@ void SLAMResultSaver::writeDocuments(const std::vector<std::string>& exported_fi
         ofs << "  exported: " << (slam_running_enable_ ? "true" : "false") << "\n";
         ofs << "files:\n";
         for (const auto& filepath : exported_files) ofs << "  - " << filepath << "\n";
+        const std::string manifest = writeOutputDocument("manifest.yaml", ofs.str());
+        LOG(INFO) << "SLAM export manifest: " << manifest;
     }
 }
 

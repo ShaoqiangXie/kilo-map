@@ -438,6 +438,7 @@ void RosInterface::run() {
     if (!this->syncPackage()) return;
 
     ProcessResult process_result = kilo_->process(measure_);
+    if (viewer_interface_) viewer_interface_->updateFrontendRegistration(process_result.registration);
     LOG_EVERY_N(INFO, 20) << process_result;
     if (!process_result.valid) return;
 

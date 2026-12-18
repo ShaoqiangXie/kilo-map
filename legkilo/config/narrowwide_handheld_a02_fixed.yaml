@@ -1,0 +1,54 @@
+# NarrowWide Handheld-A-02, VLP-16 + VectorNav VN-100.
+# LiDAR-to-IMU calibration matches the SE(3)-LIO and GenZ-LIO A-02 profiles.
+lidar_topic: /velodyne_points
+imu_topic: /vectornav/IMU
+sensor_type: LIO
+imu_time_offset: 0.0
+gravity: 9.81
+init_type: 2
+extrinsic_T: [-0.018, -0.12, -0.09]
+extrinsic_R: [1.0, 0.0, 0.0,
+              0.0, 1.0, 0.0,
+              0.0, 0.0, 1.0]
+
+# Velodyne PointCloud2 time is a float32 offset in seconds.
+lidar_type: 1
+time_scale: 1.0
+min_range: 0.10
+max_range: 150.0
+filter_num: 1
+
+# Fixed 25 cm scan grid with one point closest to each occupied voxel center.
+voxel_grid_resolution: 0.25
+voxel_grid_mode: 0
+
+# KILO Gaussian map and measurement settings follow superloc_velodyne.yaml.
+ndt_enable: true
+p2plane_enable: true
+voxel_size: 0.5
+beam_err: 0.1
+dept_err: 0.04
+voxel_max_num: 50
+planar_ratio: 0.1
+planar_thickness: 0.1
+nearby_type: 0
+capacity: 300000
+ndt_min_points: 5
+two_step_lidar_eskf: true
+ieskf_max_iterations: 3
+imu_acc_meas_noise: 0.1
+imu_gyr_meas_noise: 0.01
+p2plane_kernel_threshold: 5.0
+ndt_kernel_threshold: 5.0
+
+kf_trans_threshold: 0.3
+kf_degree_threshold: 10.0
+kf_max_num_submap: 20
+kf_max_dist_submap: 5.0
+loop_closure_enable: false
+barometer_enable: false
+frontend_diagnostic_csv: true
+frontend_diagnostic_print: false
+
+# The dedicated launch file creates a fresh result directory for each run.
+temp_result_save_folder: narrowwide_handheld_a02_fixed_manual

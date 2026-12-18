@@ -149,10 +149,11 @@ void Backend::workerLoop() {
             if (!current_submap_) current_submap_ = std::make_shared<Submap>();  // first frame of a new submap
             // 将当前子地图发送给可视化模块。
             // 这里会传入子地图 ID、当前位姿、点云和匹配类型。
+            const bool is_keyframe = this->isKeyFrame(current_pose);
             if (viewer_interface_) {
                 viewer_interface_->insertCurrentKeyframe(current_submap_->getId(), current_pose,
                                                          pcl_utils::PclCloudToVecCloud(current_cloud),
-                                                         current_match_types);
+                                                         current_match_types, is_keyframe);
 
 
             // std::cout <<"---------------------------------------------------------------------------------"<< std::endl;
@@ -163,7 +164,6 @@ void Backend::workerLoop() {
 
             }
             // 判断当前帧是否满足关键帧条件。
-            const bool is_keyframe = this->isKeyFrame(current_pose);
             // 记录前端帧信息，包括时间戳、子地图 ID、位姿以及是否为关键帧。
             SLAMResultRecorder::recordFrontendFrame(frame.timestamp, current_submap_->getId(), current_pose,
                                                     is_keyframe);
@@ -183,7 +183,12 @@ void Backend::workerLoop() {
         }
         // 长时间没有收到新帧，或者系统正在停止时，
         // 结束当前尚未完成的子地图。
-        if (timed_out || stopping_.load(std::memory_order_acquire)) { this->finalizeCurrentSubmap(); }
+        // A deliberate playback pause is not end-of-input. Keep the same submap
+        // across manual lidar/time steps instead of cutting one per button click.
+        const bool playback_paused = viewer_interface_ && viewer_interface_->isBagPlaybackPaused();
+        if ((timed_out && !playback_paused) || stopping_.load(std::memory_order_acquire)) {
+            this->finalizeCurrentSubmap();
+        }
          // 获取并应用回环检测模块产生的位姿修正结果。
         if (loop_closure_) this->fetchAndApplyLoopClosures();
          // 通知可视化模块刷新地图、轨迹等绘制内容。

@@ -30,6 +30,10 @@ kilo-map 是一个基于激光雷达的实时 SLAM 系统，具有以下特性�
 
 - **实时可视化**：基于 [Iridescence](https://github.com/koide3/iridescence) 构建，提供实时三维可视化与调试功能。支持输出前端与后端轨迹用于算法评估，并提供全局地图（单幅全局地图或分块地图）的保存功能，便于定位系统使用。
 
+  **Frontend Registration** 面板实时显示前端匹配率、P2P/NDT 残差、IESKF 收敛状态、位姿与耗时，并提供最近 300 帧的曲线。使用方式见[前端配准实时输出说明](./doc/FRONTEND_REGISTRATION_OUTPUT_CN.md)。
+
+  **Single Submap** 提供单子地图的独立三维视口；**Rosbag Playback** 支持 ROS2 录包倍速和按时间／点云帧步进；**Display Layers** 控制地图、节点和关键帧等显示层。使用方式见[查看器调试窗口说明](./doc/VIEWER_DEBUG_WINDOWS_CN.md)。
+
 - **跨平台支持**：同时支持 ROS 1 与 ROS 2，已在多种激光雷达传感器的公开数据集上完成验证。各平台与传感器的 YAML 配置文件结构基本一致，几乎无需额外调参。
 
 <p align="center">

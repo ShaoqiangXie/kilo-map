@@ -524,6 +524,7 @@ void RosInterface::run() {
     if (!this->syncPackage()) return;//组装数据包，如果没有同步成功，则返回。
 
     ProcessResult process_result = kilo_->process(measure_);// 将同步后的传感器数据交给 KILO 前端处理。
+    if (viewer_interface_) viewer_interface_->updateFrontendRegistration(process_result.registration);
     LOG_EVERY_N(INFO, 20) << process_result;//    // 每处理 20 次输出一次前端处理结果，避免日志过于频繁。
     if (!process_result.valid) return;//    // 当前帧处理无效时，不执行后端更新和 ROS 数据发布。
 

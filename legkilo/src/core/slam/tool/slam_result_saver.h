@@ -77,6 +77,11 @@ class SLAMResultSaver {
 
     void prepareOutputFolder() const;
 
+    // Returns a freshly created path relative to the selected output folder.
+    std::string createOutputDirectory(const std::string& name) const;
+
+    std::string writeOutputDocument(const std::string& name, const std::string& contents) const;
+
     void loadRuntimeRecords();
 
     void copyConfigSnapshot(std::vector<std::string>& exported_files) const;
@@ -103,6 +108,8 @@ class SLAMResultSaver {
     std::string input_result_folder_ = "";
 
     std::string save_result_folder_ = "";
+
+    std::string export_timestamp_;
 
     // trajectory
     bool traj_enable_ = false;

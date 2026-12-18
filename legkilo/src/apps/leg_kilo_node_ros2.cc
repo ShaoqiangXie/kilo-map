@@ -31,6 +31,8 @@
 #include "common/timer_utils.hpp"
 #include "interface/ros2/ros_interface.h"
 #include "viewer/viewer_slam_interface.h"
+#include "viewer/rosbag_player.h"
+#include "common/yaml_helper.hpp"
 
 // yaml 配置文件路径，通过 --config_file=/path/to/xxx.yaml 覆盖
 DEFINE_string(config_file, "config/leg_fusion.yaml", "Path to the YAML file");
@@ -79,6 +81,9 @@ int main(int argc, char** argv) {
     std::unique_ptr<legkilo::RosInterface> ros_interface_node =
         std::make_unique<legkilo::RosInterface>(node, viewer_interface.get());
     ros_interface_node->init(FLAGS_config_file);
+    legkilo::YamlHelper playback_config(FLAGS_config_file);
+    auto bag_player = std::make_shared<legkilo::RosbagPlayer>(node, playback_config.get<std::string>("lidar_topic"));
+    viewer_interface->setBagPlayer(bag_player);
 
     LOG(INFO) << "Leg KILO Node Starts";
 
@@ -90,6 +95,7 @@ int main(int argc, char** argv) {
         if (!ros_interface_node->isSlamStopped()) { ros_interface_node->run(); }
 
         if (!ros_interface_node->isSlamStopped() && viewer_interface->consumeSLAMTerminateRequest()) {
+            bag_player->stop();
             ros_interface_node->stopSlam();
             LOG(INFO) << "SLAM stopped by viewer request";
         }
@@ -98,11 +104,13 @@ int main(int argc, char** argv) {
     }
 
     // ---- 9) 顺序停止：先停 SLAM 侧订阅/工作线程，再关 viewer
+    bag_player->stop();
     ros_interface_node->stop();
     viewer_interface->stop();
 
     ros_interface_node.reset();
     viewer_interface.reset();
+    bag_player.reset();
     // rclcpp::shutdown 必须显式调用，否则内部 Executor 可能悬挂，导致进程无法退出
     rclcpp::shutdown();
 

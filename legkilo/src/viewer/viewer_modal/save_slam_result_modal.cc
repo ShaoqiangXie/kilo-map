@@ -54,8 +54,9 @@ bool SaveSLAMResultModal::run() {
         ImGui::Indent(20);
         if (!save_output_path_.empty()) {
             ImGui::TextWrapped("Path: %s", save_output_path_.c_str());
+            ImGui::TextWrapped("Existing files and folders are kept. Conflicting output names get a timestamp.");
         } else {
-            ImGui::TextDisabled("Please select an empty folder.");
+            ImGui::TextDisabled("Please select an output folder.");
         }
         ImGui::Unindent(20);
 

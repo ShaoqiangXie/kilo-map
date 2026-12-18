@@ -46,6 +46,7 @@
 #include <utility>
 #include <vector>
 
+#include "common/frontend_registration_result.h"
 #include "common/kernel.hpp"
 #include "common/math_utils.hpp"
 #include "common/pcl_types.h"
@@ -85,6 +86,7 @@ struct ProcessResult {
     CloudPtr cloud_body = nullptr;    // 机体系降采样点云
     CloudPtr cloud_lidar = nullptr;   // 激光雷达自身坐标系点云
     LidarMatchTypesPtr match_types = nullptr;
+    FrontendRegistrationResult registration;
 
     friend std::ostream& operator<<(std::ostream& os, const ProcessResult& result);
 };

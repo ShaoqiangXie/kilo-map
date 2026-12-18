@@ -115,6 +115,9 @@ if(LEGKILO_RESOLVED_ROS_VERSION STREQUAL "1")
 else()
   find_package(ament_cmake REQUIRED)
   find_package(rclcpp REQUIRED)
+  find_package(rosbag2_cpp REQUIRED)
+  find_package(rosbag2_storage REQUIRED)
+  find_package(rosbag2_compression REQUIRED)
   find_package(std_msgs REQUIRED)
   find_package(sensor_msgs REQUIRED)
   find_package(nav_msgs REQUIRED)
@@ -151,6 +154,7 @@ set(CORE_SOURCES
     src/interface/common/options.cc
 
     # Viewer
+    src/viewer/frontend_registration_panel.cc
     src/viewer/viewer_modal/save_slam_result_modal.cc
     src/viewer/viewer_base.cc
     src/viewer/viewer_slam_interface.cc
@@ -160,7 +164,7 @@ if(LEGKILO_RESOLVED_ROS_VERSION STREQUAL "1")
   set(ROS_INTERFACE_SOURCES src/interface/ros1/ros_interface.cc)
   set(NODE_SOURCE src/apps/leg_kilo_node.cc)
 else()
-  set(ROS_INTERFACE_SOURCES src/interface/ros2/ros_interface.cc)
+  set(ROS_INTERFACE_SOURCES src/interface/ros2/ros_interface.cc src/viewer/rosbag_player.cc)
   set(NODE_SOURCE src/apps/leg_kilo_node_ros2.cc)
 endif()
 
@@ -189,6 +193,9 @@ else()
   ament_target_dependencies(${PROJECT_NAME}.lib
       PUBLIC
       rclcpp
+      rosbag2_cpp
+      rosbag2_storage
+      rosbag2_compression
       std_msgs
       sensor_msgs
       nav_msgs
