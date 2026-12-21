@@ -138,6 +138,7 @@ set(CORE_SOURCES
     # frontend
     src/core/slam/frontend/State.cc
     src/core/slam/frontend/KILO.cc
+    src/core/slam/frontend/adaptive_voxel_grid.cc
     src/core/slam/frontend/eskf.cc
     src/core/slam/frontend/gaussian_voxel_map.cc
 

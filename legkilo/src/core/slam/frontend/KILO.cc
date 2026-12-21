@@ -19,6 +19,7 @@
 #include "common/timer_utils.hpp"
 #include "common/voxel_grid.hpp"
 #include "common/yaml_helper.hpp"
+#include "core/slam/frontend/adaptive_voxel_grid.h"
 #include "core/slam/frontend/eskf.h"
 #include "core/slam/frontend/gaussian_voxel_map.h"
 #include "preprocess/state_initial.hpp"
@@ -160,6 +161,11 @@ void printFrameEnd(const FrameDiagnosticStats& stats, const State& state, bool h
     addDiagnosticItem(table, "imu_remaining_num", "size_t", stats.imu_remaining_num);
     addDiagnosticItem(table, "raw_points", "size_t", stats.raw_points);
     addDiagnosticItem(table, "down_points", "size_t", stats.down_points);
+    if (stats.voxel.probe_points) {
+        addDiagnosticItem(table, "voxel_leaf", "m", formatScalar(stats.voxel.leaf, 5));
+        addDiagnosticItem(table, "voxel_probe", "points", stats.voxel.probe_points);
+        addDiagnosticItem(table, "voxel_target", "points", formatScalar(stats.voxel.target, 1));
+    }
     addDiagnosticItem(table, "p2p_first", "size_t", stats.p2p_first);
     addDiagnosticItem(table, "ndt_first", "size_t", stats.ndt_first);
     addDiagnosticItem(table, "p2p_second", "size_t", stats.p2p_second);
@@ -204,7 +210,12 @@ bool writeFrameDiagnosticCsv(std::ofstream& stream, const std::string& path, con
                   "p2p_nonfinite_count,ndt_residual_median,ndt_residual_p95,ndt_weight_mean,ndt_nonfinite_count,"
                   "information_min_eigenvalue,ieskf_iterations_used,ieskf_converged,pos_x,pos_y,pos_z,roll_deg,"
                   "pitch_deg,yaw_deg,vel_x,vel_y,vel_z,ba_x,ba_y,ba_z,bw_x,bw_y,bw_z,gravity_norm,"
-                  "frame_delta_translation,frame_delta_rotation_deg\n";
+                  "frame_delta_translation,frame_delta_rotation_deg";
+        if (stats.adaptive_voxelization) {
+            stream << ",voxel_probe_leaf_m,voxel_leaf_m,voxel_probe_points,voxel_median_range_m,voxel_scale_m,"
+                      "voxel_target_points,voxel_error_rate,voxel_kp,voxel_kd";
+        }
+        stream << '\n';
         LOG(INFO) << "Frontend diagnostic CSV: " << path;
     }
 
@@ -235,7 +246,20 @@ bool writeFrameDiagnosticCsv(std::ofstream& stream, const std::string& path, con
            << ',' << state.vel_.x() << ',' << state.vel_.y() << ',' << state.vel_.z() << ',' << state.ba_.x() << ','
            << state.ba_.y() << ',' << state.ba_.z() << ',' << state.bw_.x() << ',' << state.bw_.y() << ','
            << state.bw_.z() << ',' << state.grav_.norm() << ',' << frame_delta_translation << ','
-           << frame_delta_rotation << '\n';
+           << frame_delta_rotation;
+    if (stats.adaptive_voxelization) {
+        const auto& v = stats.voxel;
+        appendOptionalDouble(stream, v.probe_leaf);
+        appendOptionalDouble(stream, v.leaf);
+        stream << ',' << v.probe_points;
+        appendOptionalDouble(stream, v.median_range);
+        appendOptionalDouble(stream, v.scale);
+        appendOptionalDouble(stream, v.target);
+        appendOptionalDouble(stream, v.error_rate);
+        appendOptionalDouble(stream, v.kp);
+        appendOptionalDouble(stream, v.kd);
+    }
+    stream << '\n';
     stream.flush();
     if (!stream.good()) {
         LOG(ERROR) << "Failed to write frontend diagnostic CSV: " << path;
@@ -366,7 +390,15 @@ void KILO::initializeFromYaml(const std::string& config_file) {
     ext_rot_ << MAT_FROM_ARRAY(ext_R);
     ext_t_ << VEC_FROM_ARRAY(ext_t);
 
-    // Downsample
+    // PD needs an uncapped count of occupied cells. Never run the quota filter on either pass.
+    if (const auto config = AdaptiveVoxelConfig::read(yaml_helper)) {
+        const double initial_leaf = yaml_helper.get<double>("voxel_grid_resolution");
+        adaptive_grid_ = std::make_unique<AdaptiveVoxelGrid>(*config, initial_leaf, ext_rot_, ext_t_);
+        LOG(INFO) << "Adaptive PD scan voxelization: initial=" << initial_leaf << " m, bounds=["
+                  << config->min_leaf_size << ", " << config->max_leaf_size << "] m, targets=["
+                  << config->min_points << ", " << config->max_points << "]";
+        return;
+    }
     float voxel_grid_resolution = yaml_helper.get<float>("voxel_grid_resolution");
     int vg_mode = yaml_helper.get<int>("voxel_grid_mode", 1);
     size_t vg_target = yaml_helper.get<size_t>("voxel_grid_target_num", 2000u);
@@ -1027,7 +1059,8 @@ ProcessResult KILO::process(common::MeasGroup& measure) {
                                    ? imus.size()
                                    : (common::usesKinematics(sensor_type_) ? kin_imus.size() : 0);
     diagnostic.imu_remaining_num = diagnostic.imu_input_num;
-    diagnostic.raw_points = cloud_raw->size();
+    diagnostic.adaptive_voxelization = static_cast<bool>(adaptive_grid_);
+    diagnostic.raw_points = cloud_raw ? cloud_raw->size() : 0;
     if (frontend_diagnostic_print_) { printFrameBegin(diagnostic); }
     const auto emitFrameDiagnostic = [this, &diagnostic, &result, processing_begin](const char* status) {
         diagnostic.valid = result.valid;
@@ -1055,16 +1088,27 @@ ProcessResult KILO::process(common::MeasGroup& measure) {
     // ==========================================================================
 
     //检查异常
-    if (cloud_raw->points.empty() || (common::usesImu(sensor_type_) && imus.empty()) ||
+    if (!diagnostic.raw_points || !std::isfinite(begin_time) || !std::isfinite(end_time) ||
+        (common::usesImu(sensor_type_) && imus.empty()) ||
         (common::usesKinematics(sensor_type_) && kin_imus.empty())) {
         LOG(WARNING) << "Data packet is not ready";
         emitFrameDiagnostic("data_not_ready");
         return result;
     }
 
-    // ---- 体素栅格降采样：把成千上万点减到 target_num 附近，Stage-1/2 都基于此 ----
-    Timer::measure("Downsampling", [&, this]() { voxel_grid_->filter(cloud_raw, cloud_down_lidar); });
+    // 首帧建图和后续两阶段更新共用同一次正式采样，PD 只用扫描结束时间计算帧间隔。
+    Timer::measure("Downsampling", [&]() {
+        if (adaptive_grid_) {
+            diagnostic.voxel = adaptive_grid_->filter(*cloud_raw, end_time, *cloud_down_lidar);
+        } else {
+            voxel_grid_->filter(cloud_raw, cloud_down_lidar);
+        }
+    });
     diagnostic.down_points = cloud_down_lidar->size();
+    if (cloud_down_lidar->empty()) {
+        emitFrameDiagnostic("data_not_ready");
+        return result;
+    }
 
     // ---- 首帧初始化 ----
     // 用 StateInitial 估计重力方向、陀螺零偏、初始旋转，然后把首帧点云直接放入地图当作先验

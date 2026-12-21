@@ -20,6 +20,10 @@ class FrontendRegistrationPanel {
         double p2p_p95;
         double ndt_p95;
         double processing_ms;
+        double voxel_leaf;
+        double probe_points;
+        double target_points;
+        double sampled_points;
     };
 
     struct Snapshot {

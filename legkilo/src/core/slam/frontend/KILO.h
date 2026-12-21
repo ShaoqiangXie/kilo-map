@@ -56,6 +56,7 @@ namespace legkilo {
 class ESKF;
 class StateInitial;
 class VoxelGrid;
+class AdaptiveVoxelGrid;
 class GaussianVoxelMap;
 struct GaussPoint;
 using GaussCloud = std::vector<GaussPoint, Eigen::aligned_allocator<GaussPoint>>;
@@ -243,7 +244,8 @@ class KILO {
     // --------- 子模块 ---------
     std::unique_ptr<ESKF> eskf_;                       // 24 维 ESKF/IESKF
     std::unique_ptr<StateInitial> state_initial_;      // 首帧初始化（重力对齐/静止零偏估计）
-    std::unique_ptr<VoxelGrid> voxel_grid_;            // 输入点云降采样
+    std::unique_ptr<VoxelGrid> voxel_grid_;            // 原有固定边长采样
+    std::unique_ptr<AdaptiveVoxelGrid> adaptive_grid_; // 启用时替代固定采样，不叠加随机配额
     std::unique_ptr<GaussianVoxelMap> gaussian_voxel_map_;  // 高斯体素地图（P2P/NDT 匹配）
 
     // --------- ESKF / 观测噪声配置 ---------

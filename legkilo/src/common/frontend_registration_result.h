@@ -10,6 +10,20 @@
 
 namespace legkilo {
 
+struct AdaptiveVoxelStats {
+    static constexpr double kUnavailable = std::numeric_limits<double>::quiet_NaN();
+
+    size_t probe_points = 0;
+    double probe_leaf = kUnavailable;
+    double leaf = kUnavailable;
+    double median_range = kUnavailable;
+    double scale = kUnavailable;
+    double target = kUnavailable;
+    double error_rate = kUnavailable;
+    double kp = kUnavailable;
+    double kd = kUnavailable;
+};
+
 struct FrontendRegistrationResult {
     static constexpr double kUnavailable = std::numeric_limits<double>::quiet_NaN();
 
@@ -22,6 +36,8 @@ struct FrontendRegistrationResult {
     size_t imu_remaining_num = 0;
     size_t raw_points = 0;
     size_t down_points = 0;
+    bool adaptive_voxelization = false;
+    AdaptiveVoxelStats voxel;
     size_t p2p_first = 0;
     size_t ndt_first = 0;
     size_t p2p_second = 0;

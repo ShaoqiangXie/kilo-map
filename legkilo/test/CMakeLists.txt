@@ -15,6 +15,10 @@ add_executable(test_pose_graph_solver test_pose_graph_solver.cc)
 target_link_libraries(test_pose_graph_solver PRIVATE ${PROJECT_NAME}.lib)
 add_test(NAME pose_graph_solver COMMAND test_pose_graph_solver)
 
+add_executable(test_adaptive_voxel_grid test_adaptive_voxel_grid.cc)
+target_link_libraries(test_adaptive_voxel_grid PRIVATE ${PROJECT_NAME}.lib)
+add_test(NAME adaptive_voxel_grid COMMAND test_adaptive_voxel_grid)
+
 add_executable(test_frontend_registration_output test_frontend_registration_output.cc)
 target_link_libraries(test_frontend_registration_output PRIVATE ${PROJECT_NAME}.lib)
 add_test(NAME frontend_registration_output COMMAND test_frontend_registration_output)

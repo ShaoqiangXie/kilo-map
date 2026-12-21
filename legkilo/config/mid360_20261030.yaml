@@ -46,6 +46,25 @@ voxel_grid_mode: 1
 voxel_grid_target_num: 3000
 voxel_grid_overshoot: 1.5
 
+# adaptive_voxel.launch.py enables this section in a per-run copy.
+# PD starts at voxel_grid_resolution and replaces voxel_grid_mode and its quota.
+# Only scan sampling changes. The Gaussian map keeps its own voxel_size.
+adaptive_voxelization:
+  enable: false
+  window_size: 5
+  scale_threshold: 30.0       # m
+  setpoint_exponent: 2
+  min_points: 1000
+  max_points: 4000            # target, not a hard cap
+  min_leaf_size: 0.02         # m
+  max_leaf_size: 1.0
+  error_sensitivity: 0.1
+  error_rate_sensitivity: 0.2
+  p_gain_min: 5.0e-6
+  p_gain_max: 5.0e-5
+  d_gain_min: 5.0e-8
+  d_gain_max: 5.0e-7
+
 # Voxel map: retain the existing MID360 baseline.
 ndt_enable: true
 p2plane_enable: true

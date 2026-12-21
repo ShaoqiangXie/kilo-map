@@ -48,6 +48,21 @@ void drawHistory(const std::vector<FrontendRegistrationPanel::HistorySample>& hi
 
     ImGui::TextDisabled("Latest %zu / %zu frames; missing values leave gaps.", history.size(),
                         FrontendRegistrationPanel::kHistoryCapacity);
+    const bool has_voxel_data = std::any_of(history.begin(), history.end(), [](const auto& sample) {
+        return std::isfinite(sample.voxel_leaf);
+    });
+    if (has_voxel_data && ImPlot::BeginPlot("PD scan voxel size", ImVec2(-1, 135))) {
+        setup("m", true);
+        ImPlot::PlotLine("Leaf", &first.frame, &first.voxel_leaf, count, 0, 0, stride);
+        ImPlot::EndPlot();
+    }
+    if (has_voxel_data && ImPlot::BeginPlot("PD scan points", ImVec2(-1, 155))) {
+        setup("Points", true);
+        ImPlot::PlotLine("Probe", &first.frame, &first.probe_points, count, 0, 0, stride);
+        ImPlot::PlotLine("Target", &first.frame, &first.target_points, count, 0, 0, stride);
+        ImPlot::PlotLine("Sampled", &first.frame, &first.sampled_points, count, 0, 0, stride);
+        ImPlot::EndPlot();
+    }
     if (ImPlot::BeginPlot("Match ratio", ImVec2(-1, 135))) {
         setup("%", false);
         ImPlot::SetupAxisLimits(ImAxis_Y1, 0.0, 100.0, ImPlotCond_Always);
@@ -75,8 +90,12 @@ void FrontendRegistrationPanel::update(const FrontendRegistrationResult& result)
     if (!history_.empty() && result.frame_id <= latest_.frame_id) history_.clear();
     latest_ = result;
     received_at_ = std::chrono::steady_clock::now();
+    const auto& v = result.voxel;
+    const double missing = FrontendRegistrationResult::kUnavailable;
     history_.push_back({static_cast<double>(result.frame_id), 100.0 * result.matchRatio(),
-                        result.p2p_residual_p95, result.ndt_residual_p95, result.processing_time_ms});
+                        result.p2p_residual_p95, result.ndt_residual_p95, result.processing_time_ms,
+                        v.leaf, v.probe_points ? static_cast<double>(v.probe_points) : missing,
+                        v.target, v.probe_points ? static_cast<double>(result.down_points) : missing});
     if (history_.size() > kHistoryCapacity) history_.pop_front();
 }
 
@@ -121,6 +140,10 @@ void FrontendRegistrationPanel::draw(bool* visible) {
     ImGui::Text("Scan end: %.6f s   Duration: %.3f ms", r.lidar_end_time,
                 1000.0 * (r.lidar_end_time - r.lidar_begin_time));
     ImGui::Text("Frontend: %.3f ms   Points: %zu -> %zu", r.processing_time_ms, r.raw_points, r.down_points);
+    if (r.voxel.probe_points) {
+        ImGui::Text("PD voxel: %.4f -> %.4f m   Scale: %.2f m", r.voxel.probe_leaf, r.voxel.leaf, r.voxel.scale);
+        ImGui::Text("Probe: %zu   Target: %.0f   Sampled: %zu", r.voxel.probe_points, r.voxel.target, r.down_points);
+    }
     ImGui::Text("Matched: %zu / %zu", r.matchedPoints(), r.down_points);
     ImGui::SameLine();
     const double ratio = r.matchRatio();

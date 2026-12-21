@@ -18,9 +18,28 @@ min_range: 0.10
 max_range: 150.0
 filter_num: 1
 
-# Fixed 25 cm scan grid with one point closest to each occupied voxel center.
+# Fixed baseline: one representative per 25 cm cell (legacy mode 0).
 voxel_grid_resolution: 0.25
 voxel_grid_mode: 0
+
+# adaptive_voxel.launch.py enables this section in a per-run copy.
+# PD starts at voxel_grid_resolution and replaces voxel_grid_mode and its quota.
+# Only scan sampling changes. The Gaussian map keeps its own voxel_size.
+adaptive_voxelization:
+  enable: false
+  window_size: 5
+  scale_threshold: 30.0       # m
+  setpoint_exponent: 2
+  min_points: 1000
+  max_points: 4000            # target, not a hard cap
+  min_leaf_size: 0.02         # m
+  max_leaf_size: 0.30
+  error_sensitivity: 0.1
+  error_rate_sensitivity: 0.2
+  p_gain_min: 5.0e-6
+  p_gain_max: 5.0e-5
+  d_gain_min: 5.0e-8
+  d_gain_max: 5.0e-7
 
 # KILO Gaussian map and measurement settings follow superloc_velodyne.yaml.
 ndt_enable: true

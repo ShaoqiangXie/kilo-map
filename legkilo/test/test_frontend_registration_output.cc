@@ -43,7 +43,7 @@ legkilo::common::MeasGroup makeFrame(double begin, float offset = 0.0f, bool emp
 }
 
 legkilo::FrontendRegistrationResult testFrontend(const std::filesystem::path& directory, bool second_step,
-                                                bool ndt_only) {
+                                                bool ndt_only, bool adaptive = false) {
     const auto config = directory / "frontend.yaml";
     {
         std::ofstream out(config);
@@ -51,11 +51,15 @@ legkilo::FrontendRegistrationResult testFrontend(const std::filesystem::path& di
                "imu_acc_meas_noise: 0.1\nimu_gyr_meas_noise: 0.01\n"
                "dept_err: 0.04\nbeam_err: 0.1\nvoxel_size: 0.5\nnearby_type: 2\n"
                "extrinsic_T: [0, 0, 0]\nextrinsic_R: [1, 0, 0, 0, 1, 0, 0, 0, 1]\n"
-               "voxel_grid_resolution: 0.02\nvoxel_grid_mode: 0\n"
-               "frontend_diagnostic_print: false\nfrontend_diagnostic_csv: false\n"
+               "voxel_grid_resolution: 0.02\nvoxel_grid_mode: " << (adaptive ? 1 : 0) << '\n'
+            << "frontend_diagnostic_print: false\nfrontend_diagnostic_csv: false\n"
                "ieskf_max_iterations: 3\ntwo_step_lidar_eskf: " << (second_step ? "true" : "false") << '\n'
             << "p2plane_enable: " << (ndt_only ? "false" : "true") << '\n'
             << "ndt_enable: " << (ndt_only ? "true" : "false") << '\n';
+        if (adaptive) {
+            out << "adaptive_voxelization: {enable: true, min_points: 700, max_points: 700}\n"
+                   "voxel_grid_target_num: 1\n";
+        }
         require(static_cast<bool>(out), "Failed to write test config");
     }
     legkilo::KILO frontend(config.string());
@@ -73,10 +77,25 @@ legkilo::FrontendRegistrationResult testFrontend(const std::filesystem::path& di
     require(result.valid && result.registration.status == "initialized", "Initialization output missing");
     require(!std::isfinite(result.registration.matchRatio()), "Initialization must not report a match ratio");
 
+    const auto first_leaf = result.registration.voxel.leaf;
+    require(result.registration.adaptive_voxelization == adaptive, "Wrong voxel mode");
+    if (adaptive) {
+        require(first_leaf > 0.02 && result.registration.voxel.probe_points == 1600 &&
+                    result.registration.voxel.target == 700 && result.down_pts_size > 1,
+                "PD configuration or initialization sampling ignored");
+    } else {
+        require(!std::isfinite(first_leaf) && result.down_pts_size == 1600, "Legacy mode changed");
+    }
+
     auto second = makeFrame(1.2);
     result = frontend.process(second);
     panel.update(result.registration);
     const auto& registration = result.registration;
+    if (adaptive) {
+        require(registration.voxel.probe_leaf == first_leaf && result.cloud_body->size() == result.down_pts_size &&
+                    registration.down_points == result.cloud_world->size(),
+                "Frontend did not reuse the updated leaf or share the sampled scan");
+    }
     require(registration.valid && registration.status == "ok", "Registration output missing");
     require(registration.frame_id == 2 && registration.second_step_executed == second_step,
             "Frame identity or stage is incorrect");
@@ -118,6 +137,15 @@ void testPanel(const legkilo::FrontendRegistrationResult& registration) {
                 snapshot.history.back().frame == 349,
             "Live history must remain bounded and ordered");
 
+    const auto& sample = snapshot.history.back();
+    if (registration.adaptive_voxelization) {
+        require(sample.voxel_leaf == registration.voxel.leaf && sample.probe_points == registration.voxel.probe_points &&
+                    sample.target_points == registration.voxel.target && sample.sampled_points == registration.down_points,
+                "PD history does not match the frontend");
+    } else {
+        require(!std::isfinite(sample.voxel_leaf), "Fixed mode reported a PD sample");
+    }
+
     // Exercise panel rendering without requiring a GPU or a live ROS session.
     ImGui::CreateContext();
     ImPlot::CreateContext();
@@ -156,6 +184,7 @@ void testPanel(const legkilo::FrontendRegistrationResult& registration) {
     }
     frame.frame_id++;
     frame.valid = false;
+    frame.voxel = {};
     frame.status = "data_not_ready";
     frame.p2p_residual_p95 = legkilo::FrontendRegistrationResult::kUnavailable;
     panel.update(frame);
@@ -180,6 +209,7 @@ int main() {
         testFrontend(directory, false, false);
         testFrontend(directory, true, true);
         testPanel(registration);
+        testPanel(testFrontend(directory, true, false, true));
         std::cout << "Frontend live registration output regression passed\n";
     } catch (const std::exception& error) {
         std::cerr << error.what() << '\n';
