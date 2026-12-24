@@ -27,6 +27,7 @@ namespace legkilo {
 class Kinematics;
 class LidarProcessing;
 class KILO;
+class DynamicDetectionRos;
 class Backend;
 class ViewerSlamInterface;
 }  // namespace legkilo
@@ -92,6 +93,7 @@ class RosInterface {
     std::unique_ptr<LidarProcessing> lidar_processing_;
     std::unique_ptr<Kinematics> kinematics_;
     std::unique_ptr<KILO> kilo_;
+    std::unique_ptr<DynamicDetectionRos> dynamic_detection_;
     std::unique_ptr<Backend> backend_;
     std::unique_ptr<std::thread> lidar_thread_;
     std::unique_ptr<std::thread> imu_thread_;

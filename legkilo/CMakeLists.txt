@@ -130,6 +130,11 @@ else()
   find_package(livox_ros_driver2 REQUIRED)
 endif()
 
+# Standalone paper-based dynamic detector: Eigen + STL only.
+add_library(legkilo_dynamic_detector STATIC src/core/slam/dynamic_detection/dynamic_detector.cc)
+target_include_directories(legkilo_dynamic_detector PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/src)
+target_link_libraries(legkilo_dynamic_detector PUBLIC Eigen3::Eigen)
+
 set(CORE_SOURCES
     # Preprocessing modules
     src/preprocess/lidar_processing.cc
@@ -164,7 +169,7 @@ if(LEGKILO_RESOLVED_ROS_VERSION STREQUAL "1")
   set(ROS_INTERFACE_SOURCES src/interface/ros1/ros_interface.cc)
   set(NODE_SOURCE src/apps/leg_kilo_node.cc)
 else()
-  set(ROS_INTERFACE_SOURCES src/interface/ros2/ros_interface.cc src/viewer/rosbag_player.cc)
+  set(ROS_INTERFACE_SOURCES src/interface/ros2/ros_interface.cc src/interface/ros2/dynamic_detection_ros.cc src/viewer/rosbag_player.cc)
   set(NODE_SOURCE src/apps/leg_kilo_node_ros2.cc)
 endif()
 
@@ -184,6 +189,7 @@ target_link_libraries(${PROJECT_NAME}.lib
     gflags
     tbb
     PRIVATE
+    legkilo_dynamic_detector
     kiss_matcher
 )
 
@@ -217,6 +223,9 @@ if(NOT SMALL_GICP_ONLY_HEADER)
   add_dependencies(${PROJECT_NAME}.lib small_gicp)
 endif()
 
+add_executable(dynamic_detection_replay src/apps/dynamic_detection_replay.cc)
+target_link_libraries(dynamic_detection_replay PRIVATE legkilo_dynamic_detector ${PCL_COMMON_LIBRARIES} ${PCL_IO_LIBRARIES})
+
 add_executable(${PROJECT_NAME}_node ${NODE_SOURCE})
 target_link_libraries(${PROJECT_NAME}_node
     PRIVATE
@@ -236,7 +245,7 @@ if(LEGKILO_RESOLVED_ROS_VERSION STREQUAL "2")
       pcl_conversions
   )
 
-  install(TARGETS ${PROJECT_NAME}_node backend_submap_publisher
+  install(TARGETS ${PROJECT_NAME}_node backend_submap_publisher dynamic_detection_replay
     DESTINATION lib/${PROJECT_NAME}
   )
 

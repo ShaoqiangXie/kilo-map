@@ -270,6 +270,7 @@ Mat3D KILO::getRotImu() const { return eskf_->getRot(); }
 //   R_wl = R_wb · R_bl
 Vec3D KILO::getPosLidar() const { return eskf_->getPos() + eskf_->getRot() * ext_t_; }
 Mat3D KILO::getRotLidar() const { return eskf_->getRot() * ext_rot_; }
+Vec3D KILO::getGravityWorld() const { return eskf_->getState().grav_; }
 
 // --------------------------------------------------------------------------
 // 从 YAML 配置文件初始化整个前端 (在构造函数中调用一次)：

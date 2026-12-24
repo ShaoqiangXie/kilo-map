@@ -104,3 +104,27 @@ T_cam_lidar:
   - [0.00249929990846, -0.0307898155693, -0.999522756498, -0.0687642637427]
   - [0.999807235543, -0.0193881092914, 0.00309725258526, -0.0600391734927]
   - [0, 0, 0, 1]
+
+# Uni-Mapper (T-IV 2025) geometry-only dynamic detection observer (ROS 2).
+# Enable in this YAML or use: --ros-args -p dynamic_detection_enable:=true
+# It does NOT change the ESKF, gaussian map, submaps, or loop constraints.
+dynamic_detection_enable: false
+dynamic_detection_accumulate_scans: 5
+dynamic_detection_coarse_size: 2.0
+dynamic_detection_fine_size: 0.2
+dynamic_detection_ground_angle_deg: 30.0
+dynamic_detection_ground_margin: 0.1
+dynamic_detection_planar_variance: 0.01
+dynamic_detection_min_plane_points: 6
+dynamic_detection_history_size: 10
+dynamic_detection_p_free: 0.7
+dynamic_detection_p_occupied: 0.3
+dynamic_detection_threshold: 0.5
+dynamic_detection_min_free_hits: 2
+dynamic_detection_support: observed  # coarse: paper-like column inference, observed: conservative
+# Finite approximation of unbounded free column; runtime backpressure guards.
+dynamic_detection_max_free_height: 4.0
+dynamic_detection_queue_size: 20
+dynamic_detection_max_points: 250000
+dynamic_detection_max_gap_sec: 2.0
+dynamic_detection_topic_prefix: /legkilo/dynamic_detection

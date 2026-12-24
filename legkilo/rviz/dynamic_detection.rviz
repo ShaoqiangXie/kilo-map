@@ -1,0 +1,111 @@
+Panels:
+  - Class: rviz_common/Displays
+    Name: Displays
+Visualization Manager:
+  Class: ""
+  Global Options:
+    Background Color: 22; 27; 34
+    Fixed Frame: camera_init
+    Frame Rate: 30
+  Displays:
+    - Class: rviz_default_plugins/Grid
+      Name: Grid
+      Enabled: true
+      Cell Size: 5
+      Plane Cell Count: 40
+      Value: true
+    - Class: rviz_default_plugins/PointCloud2
+      Name: Retained points
+      Enabled: true
+      Topic:
+        Value: /legkilo/dynamic_detection/retained
+        Reliability Policy: Reliable
+        Durability Policy: Volatile
+        History Policy: Keep Last
+        Depth: 1
+      Color Transformer: FlatColor
+      Color: 99; 137; 159
+      Style: Points
+      Size (Pixels): 2
+      Decay Time: 0
+      Value: true
+    - Class: rviz_default_plugins/PointCloud2
+      Name: Dynamic points
+      Enabled: true
+      Topic:
+        Value: /legkilo/dynamic_detection/dynamic
+        Reliability Policy: Reliable
+        Depth: 1
+      Color Transformer: FlatColor
+      Color: 255; 55; 63
+      Style: Points
+      Size (Pixels): 5
+      Decay Time: 0
+      Value: true
+    - Class: rviz_default_plugins/PointCloud2
+      Name: Ground points
+      Enabled: false
+      Topic:
+        Value: /legkilo/dynamic_detection/ground
+        Reliability Policy: Reliable
+        Depth: 1
+      Color Transformer: FlatColor
+      Color: 40; 210; 110
+      Style: Points
+      Size (Pixels): 3
+      Value: false
+    - Class: rviz_default_plugins/PointCloud2
+      Name: Dynamic candidates
+      Enabled: false
+      Topic:
+        Value: /legkilo/dynamic_detection/candidate
+        Reliability Policy: Reliable
+        Depth: 1
+      Color Transformer: FlatColor
+      Color: 255; 190; 40
+      Style: Points
+      Size (Pixels): 3
+      Value: false
+    - Class: rviz_default_plugins/PointCloud2
+      Name: Raw accumulated keyframe
+      Enabled: false
+      Topic:
+        Value: /legkilo/dynamic_detection/raw
+        Reliability Policy: Reliable
+        Depth: 1
+      Color Transformer: FlatColor
+      Color: 220; 220; 220
+      Style: Points
+      Size (Pixels): 2
+      Value: false
+    - Class: rviz_default_plugins/PointCloud2
+      Name: Dynamic probability
+      Enabled: false
+      Topic:
+        Value: /legkilo/dynamic_detection/probability
+        Reliability Policy: Reliable
+        Depth: 1
+      Color Transformer: Intensity
+      Channel Name: intensity
+      Autocompute Intensity Bounds: false
+      Min Intensity: 0
+      Max Intensity: 1
+      Use rainbow: true
+      Style: Points
+      Size (Pixels): 3
+      Value: false
+  Tools:
+    - Class: rviz_default_plugins/Interact
+    - Class: rviz_default_plugins/MoveCamera
+    - Class: rviz_default_plugins/Select
+  Views:
+    Current:
+      Class: rviz_default_plugins/Orbit
+      Distance: 35
+      Pitch: 0.75
+      Yaw: 0.8
+      Focal Point: {X: 0, Y: 0, Z: 0}
+      Name: Current View
+Window Geometry:
+  Width: 1280
+  Height: 800

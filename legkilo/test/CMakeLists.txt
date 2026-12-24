@@ -39,3 +39,15 @@ if(IRIDESCENCE_VIEWER)
   add_executable(test_viewer_debug test_viewer_debug.cc)
   target_link_libraries(test_viewer_debug PRIVATE ${PROJECT_NAME}.lib)
 endif()
+
+add_executable(test_dynamic_detection test_dynamic_detection.cc)
+target_link_libraries(test_dynamic_detection PRIVATE legkilo_dynamic_detector)
+add_test(NAME dynamic_detection COMMAND test_dynamic_detection)
+
+if(LEGKILO_RESOLVED_ROS_VERSION STREQUAL "2")
+  add_executable(test_dynamic_detection_ros test_dynamic_detection_ros.cc)
+  target_link_libraries(test_dynamic_detection_ros PRIVATE ${PROJECT_NAME}.lib)
+  add_test(NAME dynamic_detection_ros COMMAND test_dynamic_detection_ros)
+  set_tests_properties(dynamic_detection_ros PROPERTIES ENVIRONMENT
+    "ROS_DOMAIN_ID=214;ROS_LOCALHOST_ONLY=1;ROS_LOG_DIR=${CMAKE_CURRENT_BINARY_DIR}/ros_dor_logs" TIMEOUT 25)
+endif()

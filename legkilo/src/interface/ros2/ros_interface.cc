@@ -1,4 +1,5 @@
 #include "interface/ros2/ros_interface.h"
+#include "interface/ros2/dynamic_detection_ros.h"
 
 #include <cmath>
 #include <functional>
@@ -79,6 +80,7 @@ bool RosInterface::initParamAndReset(const std::string& config_file) {
     }
 
     kilo_ = std::make_unique<KILO>(config_file);
+    dynamic_detection_ = DynamicDetectionRos::create(node_, config_file);
 
     backend_ = std::make_unique<Backend>(config_file);
     backend_->setViewerInterface(viewer_interface_);
@@ -210,6 +212,7 @@ void RosInterface::stop() {
 }
 
 void RosInterface::stopSlam() {
+    if (dynamic_detection_) dynamic_detection_->stop();
     if (slam_stopped_.exchange(true, std::memory_order_acq_rel)) return;
 
     sub_lidar_raw_.reset();
@@ -548,6 +551,8 @@ void RosInterface::run() {
     CloudPtr cloud_world = process_result.cloud_world;//    // 获取已经转换到世界坐标系下的当前帧点云。
     this->publishOdomTFPath(end_time, kilo_->getPosImu(), kilo_->getRotImu());//    // 发布当前位姿对应的里程计、TF 坐标变换和轨迹。
     this->publishPointcloudWorld(end_time, cloud_world);//    // 发布世界坐标系下的点云。
+    // Observe finalized, deskewed world points, without modifying SLAM or backend.
+    if (dynamic_detection_) dynamic_detection_->submit(end_time, cloud_world, kilo_->getGravityWorld());
 }
 
 }  // namespace legkilo

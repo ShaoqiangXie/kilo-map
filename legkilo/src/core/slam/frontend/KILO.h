@@ -135,6 +135,7 @@ class KILO {
     Mat3D getRotImu() const;
     Vec3D getPosLidar() const;
     Mat3D getRotLidar() const;
+    Vec3D getGravityWorld() const;  // fixed-world gravity for geometric observers
 
    private:
     // ============================================================
